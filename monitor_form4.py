@@ -1,5 +1,7 @@
+import html
 import json
 import os
+import re
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -29,11 +31,18 @@ def save_seen(seen: set[str]) -> None:
     STATE_FILE.write_text(json.dumps(trimmed), encoding="utf-8")
 
 
-def send_discord_alert(webhook_url: str, message: str) -> None:
-    if not webhook_url:
+def send_telegram_alert(bot_token: str, chat_id: str, message: str) -> None:
+    if not bot_token or not chat_id:
         print(message)
         return
-    resp = requests.post(webhook_url, json={"content": message}, timeout=15)
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": message,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    resp = requests.post(url, json=payload, timeout=15)
     resp.raise_for_status()
 
 
@@ -46,9 +55,15 @@ def parse_form4_xml(xml_text: str, min_buy_usd: float) -> list[dict]:
         root.findtext(".//reportingOwner/reportingOwnerId/rptOwnerName") or "Initié"
     ).strip()
 
-    is_director = (root.findtext(".//reportingOwner/reportingOwnerRelationship/isDirector") or "").strip().lower() in {"1", "true", "y", "yes"}
-    is_officer = (root.findtext(".//reportingOwner/reportingOwnerRelationship/isOfficer") or "").strip().lower() in {"1", "true", "y", "yes"}
-    officer_title = (root.findtext(".//reportingOwner/reportingOwnerRelationship/officerTitle") or "").strip()
+    is_director = (
+        root.findtext(".//reportingOwner/reportingOwnerRelationship/isDirector") or ""
+    ).strip().lower() in {"1", "true", "y", "yes"}
+    is_officer = (
+        root.findtext(".//reportingOwner/reportingOwnerRelationship/isOfficer") or ""
+    ).strip().lower() in {"1", "true", "y", "yes"}
+    officer_title = (
+        root.findtext(".//reportingOwner/reportingOwnerRelationship/officerTitle") or ""
+    ).strip()
 
     roles = []
     if is_director:
@@ -59,12 +74,18 @@ def parse_form4_xml(xml_text: str, min_buy_usd: float) -> list[dict]:
 
     buys = []
     for tx in root.findall(".//nonDerivativeTransaction"):
-        tx_code = (tx.findtext(".//transactionCoding/transactionCode") or "").strip().upper()
+        tx_code = (
+            tx.findtext(".//transactionCoding/transactionCode") or ""
+        ).strip().upper()
         if tx_code != "P":
             continue
 
-        shares_txt = (tx.findtext(".//transactionAmounts/transactionShares/value") or "0").strip()
-        price_txt = (tx.findtext(".//transactionAmounts/transactionPricePerShare/value") or "0").strip()
+        shares_txt = (
+            tx.findtext(".//transactionAmounts/transactionShares/value") or "0"
+        ).strip()
+        price_txt = (
+            tx.findtext(".//transactionAmounts/transactionPricePerShare/value") or "0"
+        ).strip()
         tx_date = (tx.findtext(".//transactionDate/value") or "").strip()
 
         try:
@@ -91,16 +112,12 @@ def parse_form4_xml(xml_text: str, min_buy_usd: float) -> list[dict]:
 
 
 def find_xml_url(filing_url: str, headers: dict[str, str]) -> str | None:
-    # Sur EDGAR, l'URL d'un dossier pointe souvent vers *-index.htm ou un répertoire
     if filing_url.endswith(".xml"):
         return filing_url
     resp = requests.get(filing_url, headers=headers, timeout=20)
     resp.raise_for_status()
-    # Recherche simple d'un lien .xml de Form 4 dans la page d'index
-    import re
     matches = re.findall(r'href="([^"]+\.xml)"', resp.text, flags=re.IGNORECASE)
     for m in matches:
-        # Exclure les fichiers xsl de rendu visuel si un xml brut existe
         if "xsl" not in m.lower():
             if m.startswith("http"):
                 return m
@@ -110,12 +127,15 @@ def find_xml_url(filing_url: str, headers: dict[str, str]) -> str | None:
 
 
 def main() -> None:
-    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     user_agent = os.environ.get("SEC_USER_AGENT", "").strip()
     min_buy_usd = float(os.environ.get("MIN_BUY_USD", "10000"))
 
     if not user_agent or "@" not in user_agent:
-        raise ValueError("Définissez SEC_USER_AGENT au format 'NomProjet contact@domaine.com'")
+        raise ValueError(
+            "Définissez SEC_USER_AGENT au format 'NomProjet contact@domaine.com'"
+        )
 
     headers = {
         "User-Agent": user_agent,
@@ -139,7 +159,7 @@ def main() -> None:
             continue
 
         seen.add(key)
-        time.sleep(0.2)  # Respecter les limites de débit de la SEC
+        time.sleep(0.2)
 
         try:
             xml_url = find_xml_url(filing_url, headers)
@@ -150,15 +170,22 @@ def main() -> None:
             xml_resp.raise_for_status()
             buys = parse_form4_xml(xml_resp.text, min_buy_usd)
             for b in buys:
+                company = html.escape(b["company"])
+                ticker = html.escape(b["ticker"])
+                owner = html.escape(b["owner"])
+                role = html.escape(b["role"])
+                tx_date = html.escape(b["date"] or "N/A")
+                safe_url = html.escape(xml_url)
+
                 msg = (
-                    f"**Insider Buy (Form 4 - Code P)**\n"
-                    f"• **Société :** {b['company']} (`{b['ticker']}`)\n"
-                    f"• **Initié :** {b['owner']} — *{b['role']}*\n"
-                    f"• **Montant :** **${b['total_usd']:,.0f}** ({b['shares']:,.0f} actions @ ${b['price']:.2f})\n"
-                    f"• **Date transaction :** {b['date'] or 'N/A'}\n"
-                    f"• **Lien :** <{xml_url}>"
+                    f"<b>Insider Buy (Form 4 - Code P)</b>\n"
+                    f"• <b>Société :</b> {company} (<code>{ticker}</code>)\n"
+                    f"• <b>Initié :</b> {owner} — <i>{role}</i>\n"
+                    f"• <b>Montant :</b> <b>${b['total_usd']:,.0f}</b> ({b['shares']:,.0f} actions @ ${b['price']:.2f})\n"
+                    f"• <b>Date transaction :</b> {tx_date}\n"
+                    f"• <a href=\"{safe_url}\">Voir le Form 4 sur SEC EDGAR</a>"
                 )
-                send_discord_alert(webhook_url, msg)
+                send_telegram_alert(bot_token, chat_id, msg)
         except Exception as exc:
             print(f"Erreur sur {filing_url}: {exc}")
 
