@@ -24,11 +24,11 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
-      - name: Restore seen filings cache
+      - name: Restore state and SIC cache
         id: cache-seen
         uses: actions/cache@v4
         with:
-          path: .state/seen_accessions.json
+          path: .state
           key: form4-seen-${{ github.run_id }}
           restore-keys: |
             form4-seen-
