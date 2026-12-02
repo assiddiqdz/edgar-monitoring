@@ -1,0 +1,41 @@
+name: SEC Form 4 Insider Buy Monitor
+
+on:
+  schedule:
+    # Toutes les 10 minutes du lundi au vendredi (08:00 à 23:00 UTC)
+    - cron: "*/10 8-23 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-form4:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Restore seen filings cache
+        id: cache-seen
+        uses: actions/cache@v4
+        with:
+          path: .state/seen_accessions.json
+          key: form4-seen-${{ github.run_id }}
+          restore-keys: |
+            form4-seen-
+
+      - name: Run Form 4 monitor
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          MIN_BUY_USD: "10000"
+        run: python monitor_form4.py
