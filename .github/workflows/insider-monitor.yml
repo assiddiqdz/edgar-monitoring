@@ -5,6 +5,8 @@ on:
     # Toutes les 5 minutes tous les jours 24h/24
     - cron: "*/5 * * * *"
   workflow_dispatch:
+  repository_dispatch:
+    types: [run-monitor]
 
 permissions:
   contents: read
