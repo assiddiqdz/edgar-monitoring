@@ -1,15 +1,16 @@
 name: SEC Form 4 Insider Buy Monitor
 
 on:
-  schedule:
-    # Toutes les 5 minutes tous les jours 24h/24
-    - cron: "*/5 * * * *"
   workflow_dispatch:
   repository_dispatch:
     types: [run-monitor]
 
 permissions:
   contents: read
+
+concurrency: 
+  group: form4-monitor
+  cancel-in-progress: false
 
 jobs:
   check-form4:
