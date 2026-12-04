@@ -134,6 +134,15 @@ def parse_form4_xml(xml_text: str, min_buy_usd: float) -> tuple[str, list[dict]]
         ).strip()
         tx_date = (tx.findtext(".//transactionDate/value") or "").strip()
 
+        after_txt = (
+            tx.findtext(".//postTransactionAmounts/sharesOwnedFollowingTransaction/value")
+            or ""
+        ).strip()
+        try:
+            owned_after = float(after_txt)
+        except ValueError:
+            owned_after = None
+
         try:
             shares = float(shares_txt)
             price = float(price_txt)
@@ -152,6 +161,7 @@ def parse_form4_xml(xml_text: str, min_buy_usd: float) -> tuple[str, list[dict]]
                     "price": price,
                     "total_usd": total_usd,
                     "date": tx_date,
+                    "owned_after": owned_after,
                 }
             )
     return issuer_cik, buys
@@ -172,6 +182,45 @@ def find_xml_url(filing_url: str, headers: dict[str, str]) -> str | None:
     return None
 
 
+def analyze_buy(data: dict) -> str:
+    """Analyse courte via Gemini (palier gratuit). Retourne "" si indisponible."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return ""
+    model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-3.8-flash"
+    try:
+        r = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json={
+                "systemInstruction": {
+                    "parts": [
+                        {
+                            "text": (
+                                "Tu analyses des achats d'initiés (SEC Form 4). "
+                                "Réponds en français, 3 lignes maximum. Base-toi "
+                                "uniquement sur les données JSON fournies, sans rien "
+                                "inventer. Souligne ce qui est notable : poids du "
+                                "poste, taille de l'achat par rapport aux titres déjà "
+                                "détenus (si connu). Aucun conseil d'investissement."
+                            )
+                        }
+                    ]
+                },
+                "contents": [
+                    {"role": "user", "parts": [{"text": json.dumps(data)}]}
+                ],
+                "generationConfig": {"maxOutputTokens": 300},
+            },
+            timeout=20,
+        )
+        r.raise_for_status()
+        return r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except Exception as exc:
+        print(f"Analyse IA indisponible: {exc}")
+        return ""
+
+
 def main() -> None:
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -189,7 +238,8 @@ def main() -> None:
     }
 
     seen_list = load_json_file(STATE_FILE, [])
-    seen = set(seen_list) if isinstance(seen_list, list) else set()
+    seen_list = seen_list if isinstance(seen_list, list) else []
+    seen = set(seen_list)
     sic_cache = load_json_file(SIC_CACHE_FILE, {})
     if not isinstance(sic_cache, dict):
         sic_cache = {}
@@ -210,6 +260,7 @@ def main() -> None:
             continue
 
         seen.add(key)
+        seen_list.append(key)
         time.sleep(0.15)
 
         try:
@@ -238,6 +289,10 @@ def main() -> None:
                 safe_url = html.escape(xml_url)
                 sector_info = html.escape(f"{sector_label} — SIC {sic} ({sic_desc})")
 
+                analysis = analyze_buy(
+                    {**b, "sector": sector_label, "sic_desc": sic_desc}
+                )
+
                 msg = (
                     f"<b>Insider Buy ({sector_label})</b>\n"
                     f"• <b>Société :</b> {company} (<code>{ticker}</code>)\n"
@@ -246,12 +301,13 @@ def main() -> None:
                     f"• <b>Montant :</b> <b>${b['total_usd']:,.0f}</b> ({b['shares']:,.0f} actions @ ${b['price']:.2f})\n"
                     f"• <b>Date transaction :</b> {tx_date}\n"
                     f"• <a href=\"{safe_url}\">Voir le Form 4 sur SEC EDGAR</a>"
+                    + (f"\n\n🤖 <i>{html.escape(analysis)}</i>" if analysis else "")
                 )
                 send_telegram_alert(bot_token, chat_id, msg)
         except Exception as exc:
             print(f"Erreur sur {filing_url}: {exc}")
 
-    save_json_file(STATE_FILE, list(seen)[-MAX_SEEN:])
+    save_json_file(STATE_FILE, seen_list[-MAX_SEEN:])
     save_json_file(SIC_CACHE_FILE, sic_cache)
 
 
