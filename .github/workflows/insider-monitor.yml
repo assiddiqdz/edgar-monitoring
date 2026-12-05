@@ -44,4 +44,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           MIN_BUY_USD: "10000"
+          MIN_SELL_USD: "500000"
+          IGNORE_10B5_1_SELLS: "false"
+          CLUSTER_DAYS: "7"
+          WATCH_8K_ITEMS: "5.02,4.02,3.01,4.01"
+          ENABLED_FEEDS: "4,8-K,144,NT 10-K,NT 10-Q"
         run: python monitor_form4.py
