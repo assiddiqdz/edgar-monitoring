@@ -30,6 +30,26 @@ TECH_SIC_RANGES = [
     (7370, 7379),  # Logiciels, SaaS, services informatiques
 ]
 
+# Analyse IA gratuite : Groq d'abord, Gemini en secours (dans cet ordre)
+GROQ_MODELS = [
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+]
+GEMINI_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+]
+
+ANALYSIS_PROMPT = (
+    "Tu analyses des achats d'initiés (SEC Form 4). Réponds en français, "
+    "3 lignes maximum. Base-toi uniquement sur les données JSON fournies, "
+    "sans rien inventer. Souligne ce qui est notable : poids du poste, taille "
+    "de l'achat par rapport aux titres déjà détenus (si connu). "
+    "Aucun conseil d'investissement."
+)
+
 
 def is_target_sector(sic_code: str) -> tuple[bool, str]:
     code = (sic_code or "").strip()
@@ -182,43 +202,64 @@ def find_xml_url(filing_url: str, headers: dict[str, str]) -> str | None:
     return None
 
 
+def _ask_groq(model: str, api_key: str, data: dict) -> str:
+    r = requests.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": model,
+            "max_tokens": 800,  # marge : ces modèles "réfléchissent" avant de répondre
+            "messages": [
+                {"role": "system", "content": ANALYSIS_PROMPT},
+                {"role": "user", "content": json.dumps(data)},
+            ],
+        },
+        timeout=30,
+    )
+    if r.status_code in (404, 429, 500, 503):
+        raise RuntimeError(f"HTTP {r.status_code}")
+    r.raise_for_status()
+    return (r.json()["choices"][0]["message"]["content"] or "").strip()
+
+
+def _ask_gemini(model: str, api_key: str, data: dict) -> str:
+    r = requests.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        json={
+            "systemInstruction": {"parts": [{"text": ANALYSIS_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": json.dumps(data)}]}],
+            "generationConfig": {"maxOutputTokens": 300},
+        },
+        timeout=30,
+    )
+    if r.status_code in (404, 429, 500, 503):
+        raise RuntimeError(f"HTTP {r.status_code}")
+    r.raise_for_status()
+    return r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+
 def analyze_buy(data: dict) -> str:
-    """Analyse courte via Gemini (palier gratuit). Retourne "" si indisponible."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        return ""
-    model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-3.8-flash"
-    try:
-        r = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json={
-                "systemInstruction": {
-                    "parts": [
-                        {
-                            "text": (
-                                "Tu analyses des achats d'initiés (SEC Form 4). "
-                                "Réponds en français, 3 lignes maximum. Base-toi "
-                                "uniquement sur les données JSON fournies, sans rien "
-                                "inventer. Souligne ce qui est notable : poids du "
-                                "poste, taille de l'achat par rapport aux titres déjà "
-                                "détenus (si connu). Aucun conseil d'investissement."
-                            )
-                        }
-                    ]
-                },
-                "contents": [
-                    {"role": "user", "parts": [{"text": json.dumps(data)}]}
-                ],
-                "generationConfig": {"maxOutputTokens": 300},
-            },
-            timeout=20,
-        )
-        r.raise_for_status()
-        return r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-    except Exception as exc:
-        print(f"Analyse IA indisponible: {exc}")
-        return ""
+    """Résumé IA gratuit : Groq d'abord, Gemini en secours. "" si tout échoue."""
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+
+    attempts = []
+    if groq_key:
+        attempts += [(m, _ask_groq, groq_key) for m in GROQ_MODELS]
+    if gemini_key:
+        attempts += [(m, _ask_gemini, gemini_key) for m in GEMINI_MODELS]
+
+    for model, fn, key in attempts:
+        try:
+            text = fn(model, key, data)
+            if text:
+                print(f"Analyse IA OK avec {model}")
+                return text
+            print(f"{model}: réponse vide, modèle suivant")
+        except Exception as exc:
+            print(f"{model} indisponible: {exc}")
+    return ""
 
 
 def main() -> None:
