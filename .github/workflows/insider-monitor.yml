@@ -43,7 +43,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-          MIN_BUY_USD: "10000"
+          MIN_BUY_USD: "100"
           MIN_SELL_USD: "500000"
           IGNORE_10B5_1_SELLS: "false"
           CLUSTER_DAYS: "7"
