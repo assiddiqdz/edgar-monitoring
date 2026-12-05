@@ -5,17 +5,35 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import quote_plus
+
 import requests
 
+# --------------------------------------------------------------------------
+# Fichiers d'état (restaurés entre les runs via actions/cache)
+# --------------------------------------------------------------------------
 STATE_FILE = Path(".state/seen_accessions.json")
 SIC_CACHE_FILE = Path(".state/cik_sic_cache.json")
-MAX_SEEN = 5000
+HISTORY_FILE = Path(".state/buys_history.json")
+META_FILE = Path(".state/meta.json")
 
-SEC_FEED_URL = (
+MAX_SEEN = 10000
+HISTORY_KEEP_DAYS = 30
+MAX_HISTORY = 2000
+
+FEED_TEMPLATE = (
     "https://www.sec.gov/cgi-bin/browse-edgar"
-    "?action=getcurrent&type=4&company=&dateb=&owner=include&count=80&output=atom"
+    "?action=getcurrent&type={form}&company=&dateb=&owner=include&count=80&output=atom"
 )
+ALL_FEEDS = ["4", "8-K", "144", "NT 10-K", "NT 10-Q"]
 
+ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
+TITLE_RE = re.compile(r"^(?P<form>.+?) - (?P<name>.+?) \((?P<cik>\d{10})\)")
+ACC_RE = re.compile(r"(\d{10}-\d{2}-\d{6})")
+
+# --------------------------------------------------------------------------
+# Secteurs ciblés
+# --------------------------------------------------------------------------
 # Codes SIC exacts pour Biopharma / MedTech
 BIOPHARMA_SIC = {
     "2833", "2834", "2835", "2836",
@@ -30,7 +48,19 @@ TECH_SIC_RANGES = [
     (7370, 7379),  # Logiciels, SaaS, services informatiques
 ]
 
+# --------------------------------------------------------------------------
+# 8-K : items surveillables (modifiable via la variable WATCH_8K_ITEMS)
+# --------------------------------------------------------------------------
+ITEM_LABELS = {
+    "5.02": "Départ / nomination d'un dirigeant ou administrateur",
+    "4.02": "Comptes déjà publiés à ne plus utiliser (retraitement)",
+    "3.01": "Avis de radiation de la cote / non-conformité",
+    "4.01": "Changement d'auditeur",
+}
+
+# --------------------------------------------------------------------------
 # Analyse IA gratuite : Groq d'abord, Gemini en secours (dans cet ordre)
+# --------------------------------------------------------------------------
 GROQ_MODELS = [
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
@@ -46,9 +76,57 @@ ANALYSIS_PROMPT = (
     "Tu analyses des achats d'initiés (SEC Form 4). Réponds en français, "
     "3 lignes maximum. Base-toi uniquement sur les données JSON fournies, "
     "sans rien inventer. Souligne ce qui est notable : poids du poste, taille "
-    "de l'achat par rapport aux titres déjà détenus (si connu). "
+    "de l'achat par rapport aux titres déjà détenus (si connu), et pour des "
+    "achats groupés le nombre d'initiés concernés. "
     "Aucun conseil d'investissement."
 )
+
+
+class RetryLater(Exception):
+    """Données SEC pas encore disponibles : on réessaiera au prochain run."""
+
+
+# --------------------------------------------------------------------------
+# Utilitaires généraux
+# --------------------------------------------------------------------------
+def env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return float(default)
+
+
+def env_bool(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "y"}
+
+
+def usd(x: float) -> str:
+    return f"${x:,.0f}"
+
+
+def to_float(text) -> float:
+    try:
+        return float(str(text).replace(",", "").strip())
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def norm(s: str) -> str:
+    return re.sub(r"\s+", " ", s or "").strip().lower()
+
+
+def load_json_file(path: Path, default):
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def save_json_file(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
 
 
 def is_target_sector(sic_code: str) -> tuple[bool, str]:
@@ -64,18 +142,30 @@ def is_target_sector(sic_code: str) -> tuple[bool, str]:
     return False, ""
 
 
-def load_json_file(path: Path, default):
-    if not path.exists():
-        return default
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return default
+def local(tag: str) -> str:
+    """Nom de balise sans namespace XML."""
+    return tag.rsplit("}", 1)[-1]
 
 
-def save_json_file(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data), encoding="utf-8")
+def find_local(root: ET.Element, name: str) -> str:
+    for el in root.iter():
+        if local(el.tag) == name and el.text and el.text.strip():
+            return el.text.strip()
+    return ""
+
+
+def sum_local(root: ET.Element, name: str) -> float:
+    return sum(to_float(el.text) for el in root.iter() if local(el.tag) == name)
+
+
+# --------------------------------------------------------------------------
+# Accès SEC / Telegram
+# --------------------------------------------------------------------------
+def sec_get(url: str, headers: dict[str, str]) -> requests.Response:
+    time.sleep(0.15)  # respecte la limite de débit de la SEC
+    resp = requests.get(url, headers=headers, timeout=20)
+    resp.raise_for_status()
+    return resp
 
 
 def send_telegram_alert(bot_token: str, chat_id: str, message: str) -> None:
@@ -99,99 +189,22 @@ def get_company_sic(cik: str, headers: dict[str, str], sic_cache: dict) -> tuple
         entry = sic_cache[padded_cik]
         return entry.get("sic", ""), entry.get("sicDescription", "")
 
-    time.sleep(0.15)
-    url = f"https://data.sec.gov/submissions/CIK{padded_cik}.json"
-    resp = requests.get(url, headers=headers, timeout=20)
-    resp.raise_for_status()
-    data = resp.json()
-
+    data = fetch_submissions(padded_cik, headers)
     sic = str(data.get("sic") or "").strip()
     sic_desc = str(data.get("sicDescription") or "").strip()
     sic_cache[padded_cik] = {"sic": sic, "sicDescription": sic_desc}
     return sic, sic_desc
 
 
-def parse_form4_xml(xml_text: str, min_buy_usd: float) -> tuple[str, list[dict]]:
-    root = ET.fromstring(xml_text)
-
-    issuer_cik = (root.findtext(".//issuer/issuerCik") or "").strip()
-    issuer_name = (root.findtext(".//issuer/issuerName") or "Inconnu").strip()
-    issuer_ticker = (root.findtext(".//issuer/issuerTradingSymbol") or "N/A").strip()
-    owner_name = (
-        root.findtext(".//reportingOwner/reportingOwnerId/rptOwnerName") or "Initié"
-    ).strip()
-
-    is_director = (
-        root.findtext(".//reportingOwner/reportingOwnerRelationship/isDirector") or ""
-    ).strip().lower() in {"1", "true", "y", "yes"}
-    is_officer = (
-        root.findtext(".//reportingOwner/reportingOwnerRelationship/isOfficer") or ""
-    ).strip().lower() in {"1", "true", "y", "yes"}
-    officer_title = (
-        root.findtext(".//reportingOwner/reportingOwnerRelationship/officerTitle") or ""
-    ).strip()
-
-    roles = []
-    if is_director:
-        roles.append("Director")
-    if is_officer:
-        roles.append(f"Officer ({officer_title})" if officer_title else "Officer")
-    role_str = ", ".join(roles) if roles else "Initié"
-
-    buys = []
-    for tx in root.findall(".//nonDerivativeTransaction"):
-        tx_code = (
-            tx.findtext(".//transactionCoding/transactionCode") or ""
-        ).strip().upper()
-        if tx_code != "P":
-            continue
-
-        shares_txt = (
-            tx.findtext(".//transactionAmounts/transactionShares/value") or "0"
-        ).strip()
-        price_txt = (
-            tx.findtext(".//transactionAmounts/transactionPricePerShare/value") or "0"
-        ).strip()
-        tx_date = (tx.findtext(".//transactionDate/value") or "").strip()
-
-        after_txt = (
-            tx.findtext(".//postTransactionAmounts/sharesOwnedFollowingTransaction/value")
-            or ""
-        ).strip()
-        try:
-            owned_after = float(after_txt)
-        except ValueError:
-            owned_after = None
-
-        try:
-            shares = float(shares_txt)
-            price = float(price_txt)
-        except ValueError:
-            continue
-
-        total_usd = shares * price
-        if total_usd >= min_buy_usd:
-            buys.append(
-                {
-                    "company": issuer_name,
-                    "ticker": issuer_ticker,
-                    "owner": owner_name,
-                    "role": role_str,
-                    "shares": shares,
-                    "price": price,
-                    "total_usd": total_usd,
-                    "date": tx_date,
-                    "owned_after": owned_after,
-                }
-            )
-    return issuer_cik, buys
+def fetch_submissions(cik: str, headers: dict[str, str]) -> dict:
+    url = f"https://data.sec.gov/submissions/CIK{cik.zfill(10)}.json"
+    return sec_get(url, headers).json()
 
 
 def find_xml_url(filing_url: str, headers: dict[str, str]) -> str | None:
     if filing_url.endswith(".xml"):
         return filing_url
-    resp = requests.get(filing_url, headers=headers, timeout=20)
-    resp.raise_for_status()
+    resp = sec_get(filing_url, headers)
     matches = re.findall(r'href="([^"]+\.xml)"', resp.text, flags=re.IGNORECASE)
     for m in matches:
         if "xsl" not in m.lower():
@@ -202,6 +215,9 @@ def find_xml_url(filing_url: str, headers: dict[str, str]) -> str | None:
     return None
 
 
+# --------------------------------------------------------------------------
+# Analyse IA (Groq puis Gemini)
+# --------------------------------------------------------------------------
 def _ask_groq(model: str, api_key: str, data: dict) -> str:
     r = requests.post(
         "https://api.groq.com/openai/v1/chat/completions",
@@ -262,94 +278,540 @@ def analyze_buy(data: dict) -> str:
     return ""
 
 
-def main() -> None:
-    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    user_agent = os.environ.get("SEC_USER_AGENT", "").strip()
-    min_buy_usd = float(os.environ.get("MIN_BUY_USD", "10000"))
+# --------------------------------------------------------------------------
+# Contexte partagé entre les gestionnaires
+# --------------------------------------------------------------------------
+class Ctx:
+    def __init__(self) -> None:
+        self.bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        self.chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        user_agent = os.environ.get("SEC_USER_AGENT", "").strip()
+        if not user_agent or "@" not in user_agent:
+            raise ValueError(
+                "Définissez SEC_USER_AGENT au format 'NomProjet contact@domaine.com'"
+            )
+        self.headers = {"User-Agent": user_agent, "Accept-Encoding": "gzip, deflate"}
 
-    if not user_agent or "@" not in user_agent:
-        raise ValueError(
-            "Définissez SEC_USER_AGENT au format 'NomProjet contact@domaine.com'"
-        )
+        self.min_buy_usd = env_float("MIN_BUY_USD", 10000)
+        self.min_sell_usd = env_float("MIN_SELL_USD", 500000)
+        self.ignore_plan_sells = env_bool("IGNORE_10B5_1_SELLS")
+        self.cluster_days = env_float("CLUSTER_DAYS", 7)
+        self.cluster_min = int(env_float("CLUSTER_MIN_INSIDERS", 2))
+        self.watch_items = {
+            i.strip()
+            for i in os.environ.get("WATCH_8K_ITEMS", "").split(",")
+            if i.strip()
+        } or set(ITEM_LABELS)
 
-    headers = {
-        "User-Agent": user_agent,
-        "Accept-Encoding": "gzip, deflate",
+        self.sic_cache: dict = {}
+        self.history: list = []
+
+    def notify(self, message: str) -> None:
+        send_telegram_alert(self.bot_token, self.chat_id, message)
+
+    def sector(self, cik: str) -> tuple[bool, str, str, str]:
+        sic, sic_desc = get_company_sic(cik, self.headers, self.sic_cache)
+        matched, label = is_target_sector(sic)
+        return matched, label, sic, sic_desc
+
+
+def sector_line(label: str, sic: str, sic_desc: str) -> str:
+    return html.escape(f"{label} — SIC {sic} ({sic_desc})")
+
+
+# --------------------------------------------------------------------------
+# Form 4 : achats (P), achats groupés, grosses ventes (S)
+# --------------------------------------------------------------------------
+def parse_form4_xml(
+    xml_text: str, min_buy_usd: float, min_sell_usd: float
+) -> tuple[str, list[dict], list[dict]]:
+    root = ET.fromstring(xml_text)
+
+    issuer_cik = (root.findtext(".//issuer/issuerCik") or "").strip()
+    issuer_name = (root.findtext(".//issuer/issuerName") or "Inconnu").strip()
+    issuer_ticker = (root.findtext(".//issuer/issuerTradingSymbol") or "N/A").strip()
+    owner_name = (
+        root.findtext(".//reportingOwner/reportingOwnerId/rptOwnerName") or "Initié"
+    ).strip()
+
+    is_director = (
+        root.findtext(".//reportingOwner/reportingOwnerRelationship/isDirector") or ""
+    ).strip().lower() in {"1", "true", "y", "yes"}
+    is_officer = (
+        root.findtext(".//reportingOwner/reportingOwnerRelationship/isOfficer") or ""
+    ).strip().lower() in {"1", "true", "y", "yes"}
+    officer_title = (
+        root.findtext(".//reportingOwner/reportingOwnerRelationship/officerTitle") or ""
+    ).strip()
+
+    # Case "plan 10b5-1" cochée sur le formulaire (vente programmée à l'avance)
+    plan_10b5_1 = (root.findtext("aff10b5One") or "").strip().lower() in {
+        "1", "true", "y", "yes",
     }
+
+    roles = []
+    if is_director:
+        roles.append("Director")
+    if is_officer:
+        roles.append(f"Officer ({officer_title})" if officer_title else "Officer")
+    role_str = ", ".join(roles) if roles else "Initié"
+
+    buys, sells = [], []
+    for tx in root.findall(".//nonDerivativeTransaction"):
+        tx_code = (
+            tx.findtext(".//transactionCoding/transactionCode") or ""
+        ).strip().upper()
+        if tx_code not in ("P", "S"):
+            continue
+
+        shares_txt = (
+            tx.findtext(".//transactionAmounts/transactionShares/value") or "0"
+        ).strip()
+        price_txt = (
+            tx.findtext(".//transactionAmounts/transactionPricePerShare/value") or "0"
+        ).strip()
+        tx_date = (tx.findtext(".//transactionDate/value") or "").strip()
+
+        after_txt = (
+            tx.findtext(".//postTransactionAmounts/sharesOwnedFollowingTransaction/value")
+            or ""
+        ).strip()
+        try:
+            owned_after = float(after_txt)
+        except ValueError:
+            owned_after = None
+
+        try:
+            shares = float(shares_txt)
+            price = float(price_txt)
+        except ValueError:
+            continue
+
+        total_usd = shares * price
+        item = {
+            "company": issuer_name,
+            "ticker": issuer_ticker,
+            "owner": owner_name,
+            "role": role_str,
+            "shares": shares,
+            "price": price,
+            "total_usd": total_usd,
+            "date": tx_date,
+            "owned_after": owned_after,
+            "plan_10b5_1": plan_10b5_1,
+        }
+        if tx_code == "P" and total_usd >= min_buy_usd:
+            buys.append(item)
+        elif tx_code == "S" and total_usd >= min_sell_usd:
+            sells.append(item)
+    return issuer_cik, buys, sells
+
+
+def send_cluster_alert(
+    ctx: Ctx, group: list[dict], sector_label: str, sic: str, sic_desc: str, xml_url: str
+) -> None:
+    last = group[-1]
+    by_owner: dict[str, dict] = {}
+    for h in group:
+        o = by_owner.setdefault(
+            h["owner_norm"],
+            {"owner": h["owner"], "role": h["role"], "total": 0.0, "date": h["date"]},
+        )
+        o["total"] += h["total_usd"]
+        if (h["date"] or "") > (o["date"] or ""):
+            o["date"] = h["date"]
+
+    total = sum(o["total"] for o in by_owner.values())
+    lines = [
+        f"  – {html.escape(o['owner'])} ({html.escape(o['role'])}) : "
+        f"{usd(o['total'])}, {html.escape(o['date'] or 'N/A')}"
+        for o in by_owner.values()
+    ]
+
+    analysis = analyze_buy(
+        {
+            "type": "achats groupés",
+            "societe": last["company"],
+            "secteur": sector_label,
+            "nombre_inities": len(by_owner),
+            "total_usd": total,
+            "achats": list(by_owner.values()),
+        }
+    )
+
+    msg = (
+        f"<b>🔥 Achats groupés ({html.escape(sector_label)})</b>\n"
+        f"• <b>Société :</b> {html.escape(last['company'])} "
+        f"(<code>{html.escape(last['ticker'])}</code>)\n"
+        f"• <b>{len(by_owner)} initiés</b> en {ctx.cluster_days:g} jours — "
+        f"total <b>{usd(total)}</b>\n"
+        + "\n".join(lines)
+        + f"\n• <a href=\"{html.escape(xml_url)}\">Dernier Form 4 sur SEC EDGAR</a>"
+        + (f"\n\n🤖 <i>{html.escape(analysis)}</i>" if analysis else "")
+    )
+    ctx.notify(msg)
+
+
+def process_buy(
+    ctx: Ctx, b: dict, issuer_cik: str, sector_label: str, sic: str, sic_desc: str,
+    xml_url: str,
+) -> None:
+    now = time.time()
+    owner_norm = norm(b["owner"])
+
+    # Anti-doublon : même achat déjà vu récemment
+    sig = f"{issuer_cik}|{owner_norm}|{b['date']}|{b['shares']}|{b['price']}"
+    if any(h.get("sig") == sig for h in ctx.history):
+        return
+
+    window = ctx.cluster_days * 86400
+    prior = [
+        h for h in ctx.history
+        if h.get("cik") == issuer_cik and now - h.get("ts", 0) <= window
+    ]
+    prior_owners = {h["owner_norm"] for h in prior}
+
+    record = {
+        "sig": sig,
+        "cik": issuer_cik,
+        "company": b["company"],
+        "ticker": b["ticker"],
+        "owner": b["owner"],
+        "owner_norm": owner_norm,
+        "role": b["role"],
+        "total_usd": b["total_usd"],
+        "date": b["date"],
+        "ts": now,
+    }
+    ctx.history.append(record)
+
+    # Alerte d'achat classique
+    analysis = analyze_buy({**b, "sector": sector_label, "sic_desc": sic_desc})
+    msg = (
+        f"<b>Insider Buy ({html.escape(sector_label)})</b>\n"
+        f"• <b>Société :</b> {html.escape(b['company'])} "
+        f"(<code>{html.escape(b['ticker'])}</code>)\n"
+        f"• <b>Secteur :</b> {sector_line(sector_label, sic, sic_desc)}\n"
+        f"• <b>Initié :</b> {html.escape(b['owner'])} — <i>{html.escape(b['role'])}</i>\n"
+        f"• <b>Montant :</b> <b>{usd(b['total_usd'])}</b> "
+        f"({b['shares']:,.0f} actions @ ${b['price']:.2f})\n"
+        f"• <b>Date transaction :</b> {html.escape(b['date'] or 'N/A')}\n"
+        f"• <a href=\"{html.escape(xml_url)}\">Voir le Form 4 sur SEC EDGAR</a>"
+        + (f"\n\n🤖 <i>{html.escape(analysis)}</i>" if analysis else "")
+    )
+    ctx.notify(msg)
+
+    # Alerte supplémentaire si un NOUVEL initié achète la même société
+    distinct = prior_owners | {owner_norm}
+    if owner_norm not in prior_owners and len(distinct) >= ctx.cluster_min:
+        send_cluster_alert(ctx, prior + [record], sector_label, sic, sic_desc, xml_url)
+
+
+def send_sell_alert(
+    ctx: Ctx, s: dict, sector_label: str, sic: str, sic_desc: str, xml_url: str
+) -> None:
+    after = s["owned_after"]
+    holding_line = ""
+    if after is not None and after + s["shares"] > 0:
+        pct = s["shares"] / (after + s["shares"]) * 100
+        holding_line = (
+            f"• <b>Part vendue :</b> ≈ {pct:.0f}% de ses actions "
+            f"(il lui en reste {after:,.0f})\n"
+        )
+    plan_line = (
+        "• <b>Plan 10b5-1 :</b> oui (vente programmée à l'avance, signal plus faible)\n"
+        if s["plan_10b5_1"]
+        else "• <b>Plan 10b5-1 :</b> non indiqué\n"
+    )
+    msg = (
+        f"<b>📉 Insider Sell ({html.escape(sector_label)})</b>\n"
+        f"• <b>Société :</b> {html.escape(s['company'])} "
+        f"(<code>{html.escape(s['ticker'])}</code>)\n"
+        f"• <b>Secteur :</b> {sector_line(sector_label, sic, sic_desc)}\n"
+        f"• <b>Initié :</b> {html.escape(s['owner'])} — <i>{html.escape(s['role'])}</i>\n"
+        f"• <b>Montant :</b> <b>{usd(s['total_usd'])}</b> "
+        f"({s['shares']:,.0f} actions @ ${s['price']:.2f})\n"
+        + holding_line
+        + plan_line
+        + f"• <b>Date transaction :</b> {html.escape(s['date'] or 'N/A')}\n"
+        f"• <a href=\"{html.escape(xml_url)}\">Voir le Form 4 sur SEC EDGAR</a>"
+    )
+    ctx.notify(msg)
+
+
+def handle_form4(ctx: Ctx, e: dict) -> None:
+    xml_url = find_xml_url(e["filing_url"], ctx.headers)
+    if not xml_url:
+        return
+    xml_resp = sec_get(xml_url, ctx.headers)
+
+    issuer_cik, buys, sells = parse_form4_xml(
+        xml_resp.text, ctx.min_buy_usd, ctx.min_sell_usd
+    )
+    if not (buys or sells) or not issuer_cik:
+        return
+
+    matched, sector_label, sic, sic_desc = ctx.sector(issuer_cik)
+    if not matched:
+        return
+
+    for b in buys:
+        process_buy(ctx, b, issuer_cik, sector_label, sic, sic_desc, xml_url)
+    for s in sells:
+        if s["plan_10b5_1"] and ctx.ignore_plan_sells:
+            continue
+        send_sell_alert(ctx, s, sector_label, sic, sic_desc, xml_url)
+
+
+# --------------------------------------------------------------------------
+# 8-K : items à risque
+# --------------------------------------------------------------------------
+def handle_8k(ctx: Ctx, e: dict) -> None:
+    _, name, cik = parse_title(e["title"])
+    acc_match = ACC_RE.search(f"{e['id']} {e['filing_url']}")
+    if not cik or not acc_match:
+        return
+    acc = acc_match.group(1)
+
+    data = fetch_submissions(cik, ctx.headers)
+    sic = str(data.get("sic") or "").strip()
+    sic_desc = str(data.get("sicDescription") or "").strip()
+    ctx.sic_cache[cik.zfill(10)] = {"sic": sic, "sicDescription": sic_desc}
+
+    matched, sector_label = is_target_sector(sic)
+    if not matched:
+        return
+
+    recent = (data.get("filings") or {}).get("recent") or {}
+    accessions = recent.get("accessionNumber") or []
+    if acc not in accessions:
+        raise RetryLater(acc)  # pas encore listé : on réessaie au prochain run
+    idx = accessions.index(acc)
+
+    try:
+        raw_items = (recent.get("items") or [])[idx]
+    except IndexError:
+        raw_items = ""
+    items = [i.strip() for i in raw_items.split(",") if i.strip()]
+    hits = [i for i in items if i in ctx.watch_items]
+    if not hits:
+        return
+
+    try:
+        filing_date = (recent.get("filingDate") or [])[idx]
+    except IndexError:
+        filing_date = ""
+    tickers = data.get("tickers") or []
+    ticker = tickers[0] if tickers else "N/A"
+
+    lines = [
+        f"  – <b>{html.escape(i)}</b> : {html.escape(ITEM_LABELS.get(i, 'Item surveillé'))}"
+        for i in hits
+    ]
+    msg = (
+        f"<b>⚠️ 8-K à surveiller ({html.escape(sector_label)})</b>\n"
+        f"• <b>Société :</b> {html.escape(name or data.get('name', 'Inconnu'))} "
+        f"(<code>{html.escape(ticker)}</code>)\n"
+        f"• <b>Secteur :</b> {sector_line(sector_label, sic, sic_desc)}\n"
+        f"• <b>Items :</b>\n" + "\n".join(lines) + "\n"
+        f"• <b>Date de dépôt :</b> {html.escape(filing_date or 'N/A')}\n"
+        f"• <a href=\"{html.escape(e['filing_url'])}\">Voir le 8-K sur SEC EDGAR</a>"
+    )
+    ctx.notify(msg)
+
+
+# --------------------------------------------------------------------------
+# Form 144 : préavis de vente d'un initié
+# --------------------------------------------------------------------------
+def handle_form144(ctx: Ctx, e: dict) -> None:
+    xml_url = find_xml_url(e["filing_url"], ctx.headers)
+    if not xml_url:
+        return
+    root = ET.fromstring(sec_get(xml_url, ctx.headers).text)
+
+    _, title_name, title_cik = parse_title(e["title"])
+    cik = find_local(root, "issuerCik") or title_cik
+    name = find_local(root, "issuerName") or title_name or "Inconnu"
+    if not cik:
+        return
+
+    total_value = sum_local(root, "aggregateMarketValue")
+    units = sum_local(root, "noOfUnitsSold")
+    if total_value <= 0:
+        print(f"Form 144 sans valeur lisible: {e['filing_url']}")
+        return
+    if total_value < ctx.min_sell_usd:
+        return
+
+    matched, sector_label, sic, sic_desc = ctx.sector(cik)
+    if not matched:
+        return
+
+    seller = find_local(root, "nameOfPersonForWhoseAccountTheSecuritiesAreToBeSold")
+    relationships = ", ".join(
+        sorted(
+            {
+                el.text.strip()
+                for el in root.iter()
+                if local(el.tag) == "relationshipToIssuer" and el.text and el.text.strip()
+            }
+        )
+    )
+    sale_date = find_local(root, "approxSaleDate")
+
+    seller_line = ""
+    if seller:
+        rel = f" — <i>{html.escape(relationships)}</i>" if relationships else ""
+        seller_line = f"• <b>Vendeur :</b> {html.escape(seller)}{rel}\n"
+
+    msg = (
+        f"<b>📤 Form 144 — vente annoncée ({html.escape(sector_label)})</b>\n"
+        f"• <b>Société :</b> {html.escape(name)}\n"
+        f"• <b>Secteur :</b> {sector_line(sector_label, sic, sic_desc)}\n"
+        + seller_line
+        + f"• <b>Valeur estimée :</b> <b>{usd(total_value)}</b> ({units:,.0f} actions)\n"
+        f"• <b>Date de vente prévue :</b> {html.escape(sale_date or 'N/A')}\n"
+        f"• <i>Préavis : la vente n'est pas encore exécutée.</i>\n"
+        f"• <a href=\"{html.escape(e['filing_url'])}\">Voir le Form 144 sur SEC EDGAR</a>"
+    )
+    ctx.notify(msg)
+
+
+# --------------------------------------------------------------------------
+# NT 10-K / NT 10-Q : retard de publication des comptes
+# --------------------------------------------------------------------------
+def handle_nt(ctx: Ctx, e: dict) -> None:
+    form, name, cik = parse_title(e["title"])
+    if not cik:
+        return
+
+    matched, sector_label, sic, sic_desc = ctx.sector(cik)
+    if not matched:
+        return
+
+    msg = (
+        f"<b>⏰ {html.escape(form or 'NT')} — retard de publication "
+        f"({html.escape(sector_label)})</b>\n"
+        f"• <b>Société :</b> {html.escape(name or 'Inconnu')}\n"
+        f"• <b>Secteur :</b> {sector_line(sector_label, sic, sic_desc)}\n"
+        f"• <i>La société signale qu'elle ne publiera pas ses comptes à temps : "
+        f"possible signal d'alerte (la raison est détaillée dans le document).</i>\n"
+        f"• <a href=\"{html.escape(e['filing_url'])}\">Voir le dépôt sur SEC EDGAR</a>"
+    )
+    ctx.notify(msg)
+
+
+# --------------------------------------------------------------------------
+# Flux SEC
+# --------------------------------------------------------------------------
+HANDLERS = {
+    "4": handle_form4,
+    "8-K": handle_8k,
+    "144": handle_form144,
+    "NT 10-K": handle_nt,
+    "NT 10-Q": handle_nt,
+}
+
+
+def parse_title(title: str) -> tuple[str, str, str]:
+    m = TITLE_RE.match(title or "")
+    if not m:
+        return "", "", ""
+    return m["form"].strip(), m["name"].strip(), m["cik"]
+
+
+def parse_entry(entry: ET.Element) -> dict:
+    entry_id = (entry.findtext("atom:id", namespaces=ATOM_NS) or "").strip()
+    title = (entry.findtext("atom:title", namespaces=ATOM_NS) or "").strip()
+    link_el = entry.find("atom:link", ATOM_NS)
+    filing_url = (link_el.attrib.get("href") if link_el is not None else "").strip()
+    return {
+        "key": entry_id or filing_url,
+        "id": entry_id,
+        "title": title,
+        "filing_url": filing_url,
+    }
+
+
+def fetch_feed(form: str, headers: dict[str, str]) -> list[ET.Element]:
+    url = FEED_TEMPLATE.format(form=quote_plus(form))
+    resp = sec_get(url, headers)
+    return ET.fromstring(resp.text).findall("atom:entry", ATOM_NS)
+
+
+def main() -> None:
+    ctx = Ctx()
 
     seen_list = load_json_file(STATE_FILE, [])
     seen_list = seen_list if isinstance(seen_list, list) else []
     seen = set(seen_list)
+
     sic_cache = load_json_file(SIC_CACHE_FILE, {})
-    if not isinstance(sic_cache, dict):
-        sic_cache = {}
+    ctx.sic_cache = sic_cache if isinstance(sic_cache, dict) else {}
 
-    feed_resp = requests.get(SEC_FEED_URL, headers=headers, timeout=20)
-    feed_resp.raise_for_status()
+    history = load_json_file(HISTORY_FILE, [])
+    ctx.history = history if isinstance(history, list) else []
 
-    ns = {"atom": "http://www.w3.org/2005/Atom"}
-    atom_root = ET.fromstring(feed_resp.text)
+    meta = load_json_file(META_FILE, {})
+    initialized = set(meta.get("initialized_feeds", [])) if isinstance(meta, dict) else set()
+    if seen_list:
+        initialized.add("4")  # le flux Form 4 tournait déjà avant cette version
 
-    for entry in atom_root.findall("atom:entry", ns):
-        entry_id = (entry.findtext("atom:id", namespaces=ns) or "").strip()
-        link_el = entry.find("atom:link", ns)
-        filing_url = (link_el.attrib.get("href") if link_el is not None else "").strip()
+    enabled = [
+        f.strip() for f in os.environ.get("ENABLED_FEEDS", "").split(",") if f.strip()
+    ] or ALL_FEEDS
 
-        key = entry_id or filing_url
-        if not key or key in seen:
+    feed_errors = 0
+    for form in enabled:
+        handler = HANDLERS.get(form)
+        if handler is None:
+            print(f"Flux inconnu ignoré: {form}")
             continue
 
-        seen.add(key)
-        seen_list.append(key)
-        time.sleep(0.15)
-
         try:
-            xml_url = find_xml_url(filing_url, headers)
-            if not xml_url:
-                continue
-            time.sleep(0.15)
-            xml_resp = requests.get(xml_url, headers=headers, timeout=20)
-            xml_resp.raise_for_status()
-
-            issuer_cik, buys = parse_form4_xml(xml_resp.text, min_buy_usd)
-            if not buys or not issuer_cik:
-                continue
-
-            sic, sic_desc = get_company_sic(issuer_cik, headers, sic_cache)
-            matched, sector_label = is_target_sector(sic)
-            if not matched:
-                continue
-
-            for b in buys:
-                company = html.escape(b["company"])
-                ticker = html.escape(b["ticker"])
-                owner = html.escape(b["owner"])
-                role = html.escape(b["role"])
-                tx_date = html.escape(b["date"] or "N/A")
-                safe_url = html.escape(xml_url)
-                sector_info = html.escape(f"{sector_label} — SIC {sic} ({sic_desc})")
-
-                analysis = analyze_buy(
-                    {**b, "sector": sector_label, "sic_desc": sic_desc}
-                )
-
-                msg = (
-                    f"<b>Insider Buy ({sector_label})</b>\n"
-                    f"• <b>Société :</b> {company} (<code>{ticker}</code>)\n"
-                    f"• <b>Secteur :</b> {sector_info}\n"
-                    f"• <b>Initié :</b> {owner} — <i>{role}</i>\n"
-                    f"• <b>Montant :</b> <b>${b['total_usd']:,.0f}</b> ({b['shares']:,.0f} actions @ ${b['price']:.2f})\n"
-                    f"• <b>Date transaction :</b> {tx_date}\n"
-                    f"• <a href=\"{safe_url}\">Voir le Form 4 sur SEC EDGAR</a>"
-                    + (f"\n\n🤖 <i>{html.escape(analysis)}</i>" if analysis else "")
-                )
-                send_telegram_alert(bot_token, chat_id, msg)
+            entries = fetch_feed(form, ctx.headers)
         except Exception as exc:
-            print(f"Erreur sur {filing_url}: {exc}")
+            print(f"Flux {form} indisponible: {exc}")
+            feed_errors += 1
+            continue
+
+        # Premier passage sur un flux : on marque tout comme vu, sans alerter
+        first_run = form not in initialized
+        if first_run:
+            print(f"Flux {form}: initialisation (aucune alerte sur l'existant)")
+
+        for entry in entries:
+            e = parse_entry(entry)
+            key = e["key"]
+            if not key or key in seen:
+                continue
+
+            seen.add(key)
+            seen_list.append(key)
+            if first_run:
+                continue
+
+            try:
+                handler(ctx, e)
+            except RetryLater:
+                seen.discard(key)
+                seen_list.remove(key)
+            except Exception as exc:
+                print(f"Erreur sur {e['filing_url']} ({form}): {exc}")
+
+        initialized.add(form)
+
+    # Nettoyage de l'historique des achats
+    cutoff = time.time() - HISTORY_KEEP_DAYS * 86400
+    ctx.history = [h for h in ctx.history if h.get("ts", 0) >= cutoff][-MAX_HISTORY:]
 
     save_json_file(STATE_FILE, seen_list[-MAX_SEEN:])
-    save_json_file(SIC_CACHE_FILE, sic_cache)
+    save_json_file(SIC_CACHE_FILE, ctx.sic_cache)
+    save_json_file(HISTORY_FILE, ctx.history)
+    save_json_file(META_FILE, {"initialized_feeds": sorted(initialized)})
+
+    if enabled and feed_errors == len(enabled):
+        raise RuntimeError("Tous les flux SEC ont échoué")
 
 
 if __name__ == "__main__":
