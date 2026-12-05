@@ -1,8 +1,8 @@
 # EDGAR Insider & Filing Monitor
 
-Monitors the SEC EDGAR "latest filings" feeds and sends **Telegram alerts** for signals that can precede a price move in **Tech** and **Biopharma / MedTech** companies. Alerts can include a short AI-generated summary, produced with free-tier APIs (Groq first, Google Gemini as a fallback).
+Monitors the SEC EDGAR "latest filings" feeds and sends **Telegram alerts** for signals that can precede a price move in **Tech** and **Biopharma / MedTech** companies. Alerts are written to be readable by beginners: each one explains what it means, rates the strength of the signal, and suggests what to check next. Purchase alerts also include a short AI analysis, produced with free-tier APIs (Groq first, Google Gemini as a fallback).
 
-Runs entirely on **GitHub Actions**. No server required.
+Runs entirely on **GitHub Actions**. No server required. Alert messages are in French.
 
 ## Alerts
 
@@ -20,10 +20,12 @@ Every alert is filtered by sector using the issuer's **SIC code**:
 - Biopharma / MedTech: 2833–2836, 3841–3845, 8731
 - Tech: 3570–3579 (hardware), 3670–3679 (semiconductors), 7370–7379 (software / IT services)
 
-### Alert details
+## What an alert contains
 
-- **Insider Buy**: company and ticker, sector, insider name and role, amount, shares and price, transaction date, link to the Form 4, optional AI summary.
-- **Clustered buys**: the list of insiders involved, the amount each bought, and the total. Sent in addition to the regular Insider Buy alert.
+Core details depend on the alert type:
+
+- **Insider Buy**: company and ticker, sector, insider name and role, amount, shares and price, transaction date, link to the Form 4.
+- **Clustered buys**: the list of insiders involved (up to 10), the amount each bought, and the total. Sent in addition to the regular Insider Buy alert.
 - **Insider Sell**: same fields as a buy, plus the share of the insider's holdings that was sold and whether the Form 4 indicates a **Rule 10b5-1 plan** (a sale scheduled in advance, which is a weaker signal).
 - **Form 144**: seller, relationship to the issuer, estimated value, planned sale date. It is a notice: the sale has not happened yet.
 - **8-K watch**: company, the matched items and their meaning, filing date. Default items:
@@ -31,22 +33,53 @@ Every alert is filtered by sector using the issuer's **SIC code**:
   - `4.02`: previously issued financials should no longer be relied upon
   - `3.01`: delisting notice or listing rule non-compliance
   - `4.01`: change of auditor
-- **Late filing**: company and form type. The reason is detailed in the filing itself.
+- **Late filing**: company and form type. The reason for the delay is detailed in the filing itself.
+
+Beginner-friendly additions, added to the relevant alerts:
+
+| Element | Where | Description |
+| --- | --- | --- |
+| **Signal strength** | Buys, clustered buys | A 3-level indicator (weak / medium / strong) with the reasons shown |
+| **Quick links** | All alerts with a known ticker | Chart on Yahoo Finance and insider transactions table on Finviz |
+| **💡 What it means** | All alerts | A fixed sentence explaining the alert type (and each 8-K item) |
+| **🤖 Analysis** | Buys, clustered buys | Three points: position held by the buyer, size of the purchase, cautious reading |
+| **🔎 To check** | All alerts | A short checklist of questions (bullish or bearish version) |
+
+### Signal strength
+
+A simple, transparent score. It is an indicator, not a prediction.
+
+| Criterion | Points |
+| --- | --- |
+| CEO, CFO, President or Chair | +2 |
+| Other officer | +1 |
+| Purchase ≥ $250,000 | +2 |
+| Purchase ≥ $50,000 | +1 |
+| Position increased by ≥ 50% | +2 |
+| Position increased by ≥ 10% | +1 |
+| First position (no shares held before) | +1 |
+| Two or more insiders buying the company | +2 |
+
+Total of 6 or more: **strong**. 3 to 5: **medium**. 2 or less: **weak**. The criteria that applied are listed next to the level in the alert.
 
 ### How the clustered-buy detection works
 
 Each alertable purchase is stored in `.state/buys_history.json` (kept for 30 days). When an insider who is not yet in the recent history buys a company that already has a purchase within `CLUSTER_DAYS`, a clustered-buy alert is sent. The same purchase is never counted twice.
 
-## AI summary
+## AI analysis
 
-The summary is optional, free, and only attached to purchase and clustered-buy alerts. The script tries providers in this order and uses the first one that answers:
+The analysis is optional, free, and only attached to purchase and clustered-buy alerts. The model returns three short fields (`poste`, `taille`, `lecture`) as JSON, and the script formats them, so the layout never depends on the model.
+
+Figures such as the change in the insider's position are **computed in Python** and given to the model as facts. The model only phrases them. Names coming from filings are passed as data, never as instructions.
+
+The script tries providers in this order and uses the first one that returns a valid answer:
 
 1. **Groq**: `openai/gpt-oss-120b`, then `openai/gpt-oss-20b`
 2. **Google Gemini**: `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`
 
-If a model is overloaded (`503`), rate limited (`429`) or unavailable (`404`), the next one is tried. If everything fails, or no key is configured, the alert is still sent without the summary.
+If a model is overloaded (`503`), rate limited (`429`), unavailable (`404`) or returns an unusable answer, the next one is tried. If everything fails, or no key is configured, the alert is still sent without the analysis block.
 
-The model lists are defined at the top of `monitor_form4.py` (`GROQ_MODELS`, `GEMINI_MODELS`). Free-tier model names and limits change often, so edit them there if a model is retired. The workflow logs show which model answered (`Analyse IA OK avec <model>`) or why one failed. The summary is a reading aid based on the filing data, not investment advice.
+The model lists are defined at the top of `monitor_form4.py` (`GROQ_MODELS`, `GEMINI_MODELS`). Free-tier model names and limits change often, so edit them there if a model is retired. The workflow logs show which model answered (`Analyse IA OK avec <model>`) or why one failed. The analysis is a reading aid based on the filing data, not investment advice.
 
 ## Repository structure
 
@@ -73,8 +106,8 @@ In your repository: **Settings → Secrets and variables → Actions → New rep
 | `TELEGRAM_BOT_TOKEN` | Yes | Token of your Telegram bot |
 | `TELEGRAM_CHAT_ID` | Yes | Chat that receives the alerts |
 | `SEC_USER_AGENT` | Yes | Identifies you to the SEC, format: `ProjectName your@email.com` |
-| `GROQ_API_KEY` | No | AI summaries via Groq. Free key from [console.groq.com](https://console.groq.com/keys) |
-| `GEMINI_API_KEY` | No | Fallback for AI summaries. Free key from [Google AI Studio](https://aistudio.google.com) |
+| `GROQ_API_KEY` | No | AI analysis via Groq. Free key from [console.groq.com](https://console.groq.com/keys) |
+| `GEMINI_API_KEY` | No | Fallback for the AI analysis. Free key from [Google AI Studio](https://aistudio.google.com) |
 
 The SEC requires a descriptive `User-Agent` with a contact email. The script refuses to run without one. Never commit API keys or tokens to the repository: store them only as secrets.
 
@@ -141,7 +174,7 @@ State files are stored in `.state/` and restored between runs with `actions/cach
 | File | Content |
 | --- | --- |
 | `seen_accessions.json` | Filings already processed (most recent 10,000) |
-| `cik_sic_cache.json` | SIC code lookup cache |
+| `cik_sic_cache.json` | SIC code and ticker lookup cache |
 | `buys_history.json` | Recent purchases, used for clustered-buy detection |
 | `meta.json` | Feeds already initialized |
 
@@ -157,6 +190,10 @@ concurrency:
 
 If one SEC feed is unavailable, the others keep working. The workflow only fails if all feeds fail.
 
+## Telegram limits
+
+Telegram rejects messages longer than 4,096 characters. Alerts are typically well below that, but as a safeguard the clustered-buy list is capped at 10 insiders, and a message that is still too long is sent as plain text and truncated instead of failing. If Telegram answers with a rate limit (`429`), the script waits and retries once.
+
 ## Testing
 
 To test without waiting for a real signal, temporarily lower `MIN_BUY_USD` (for example to `100`) and run the workflow manually. Alerts only fire for **new** filings that match both the amount filter and the sector filter, so it can take a while before one appears. Restore the original value afterwards.
@@ -165,6 +202,7 @@ To test without waiting for a real signal, temporarily lower `MIN_BUY_USD` (for 
 
 - Purchases and sales only cover **open-market transactions** (codes `P` and `S`) on non-derivative securities (shares). Grants, option exercises, tax withholdings and gifts are ignored.
 - Insider sales are a weak signal: many are scheduled in advance (Rule 10b5-1) or motivated by taxes and diversification.
+- The signal strength is a simple rule-based indicator. It does not take the stock price, market capitalization or upcoming earnings into account.
 - Sector filtering relies on the issuer's SIC code from the SEC submissions API.
 - The script respects the SEC fair-access guidelines by spacing out its requests.
 - Free-tier AI quotas apply per project or organization, not per key, and can change without notice.
