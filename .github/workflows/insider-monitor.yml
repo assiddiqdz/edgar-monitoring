@@ -43,8 +43,11 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          ENABLED_SECTORS: "tech,biopharma,banks,energy"
           MIN_BUY_USD: "10000"
           MIN_SELL_USD: "500000"
+          MIN_BUY_USD_BY_SECTOR: "banks=30000,energy=15000"
+MIN_SELL_USD_BY_SECTOR: "banks=100000"
           IGNORE_10B5_1_SELLS: "false"
           CLUSTER_DAYS: "7"
           WATCH_8K_ITEMS: "5.02,4.02,3.01,4.01"
