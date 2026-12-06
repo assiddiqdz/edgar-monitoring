@@ -33,21 +33,48 @@ TITLE_RE = re.compile(r"^(?P<form>.+?) - (?P<name>.+?) \((?P<cik>\d{10})\)")
 ACC_RE = re.compile(r"(\d{10}-\d{2}-\d{6})")
 
 # --------------------------------------------------------------------------
-# Secteurs ciblés
+# Secteurs ciblés (activés via la variable ENABLED_SECTORS)
 # --------------------------------------------------------------------------
-# Codes SIC exacts pour Biopharma / MedTech
-BIOPHARMA_SIC = {
-    "2833", "2834", "2835", "2836",
-    "3841", "3842", "3843", "3844", "3845",
-    "8731",
+# Pour ajouter un secteur : ajouter une entrée ci-dessous.
+#   label        : nom affiché dans les alertes
+#   codes        : codes SIC exacts
+#   ranges       : plages de codes SIC (début, fin) incluses
+#   min_buy_usd  : seuil d'achat propre au secteur (None = seuil général MIN_BUY_USD)
+SECTORS = {
+    "tech": {
+        "label": "Tech",
+        "codes": set(),
+        "ranges": [
+            (3570, 3579),  # Matériel informatique
+            (3670, 3679),  # Semi-conducteurs et composants électroniques
+            (7370, 7379),  # Logiciels, SaaS, services informatiques
+        ],
+        "min_buy_usd": None,
+    },
+    "biopharma": {
+        "label": "Biopharma / Santé",
+        "codes": {
+            "2833", "2834", "2835", "2836",
+            "3841", "3842", "3843", "3844", "3845",
+            "8731",
+        },
+        "ranges": [],
+        "min_buy_usd": None,
+    },
+    "banks": {
+        "label": "Banques régionales",
+        "codes": {"6021", "6022", "6035", "6036"},
+        "ranges": [],
+        "min_buy_usd": 25000,
+    },
+    "energy": {
+        "label": "Énergie",
+        "codes": {"1311", "1381", "1382", "1389", "2911"},
+        "ranges": [],
+        "min_buy_usd": None,
+    },
 }
-
-# Plages de codes SIC pour la Tech
-TECH_SIC_RANGES = [
-    (3570, 3579),  # Matériel informatique
-    (3670, 3679),  # Semi-conducteurs et composants électroniques
-    (7370, 7379),  # Logiciels, SaaS, services informatiques
-]
+DEFAULT_SECTORS = ["tech", "biopharma"]
 
 # --------------------------------------------------------------------------
 # 8-K : items surveillables (modifiable via la variable WATCH_8K_ITEMS)
@@ -174,6 +201,20 @@ def env_bool(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "y"}
 
 
+def parse_sector_amounts(raw: str) -> dict[str, float]:
+    """Lit 'banks=25000,energy=15000' -> {'banks': 25000.0, 'energy': 15000.0}."""
+    out: dict[str, float] = {}
+    for part in (raw or "").split(","):
+        if "=" not in part:
+            continue
+        key, value = part.split("=", 1)
+        try:
+            out[key.strip().lower()] = float(value.strip())
+        except ValueError:
+            print(f"Seuil invalide ignoré: {part.strip()}")
+    return out
+
+
 def usd(x: float) -> str:
     return f"${x:,.0f}"
 
@@ -203,17 +244,17 @@ def save_json_file(path: Path, data) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
-def is_target_sector(sic_code: str) -> tuple[bool, str]:
+def sector_key(sic_code: str, enabled: list[str]) -> str | None:
+    """Clé du premier secteur activé qui contient ce code SIC (sinon None)."""
     code = (sic_code or "").strip()
     if not code.isdigit():
-        return False, ""
-    if code in BIOPHARMA_SIC:
-        return True, "Biopharma / Santé"
+        return None
     num = int(code)
-    for start, end in TECH_SIC_RANGES:
-        if start <= num <= end:
-            return True, "Tech"
-    return False, ""
+    for key in enabled:
+        spec = SECTORS[key]
+        if code in spec["codes"] or any(a <= num <= b for a, b in spec["ranges"]):
+            return key
+    return None
 
 
 def local(tag: str) -> str:
@@ -547,6 +588,19 @@ class Ctx:
 
         self.min_buy_usd = env_float("MIN_BUY_USD", 10000)
         self.min_sell_usd = env_float("MIN_SELL_USD", 500000)
+        self.buy_by_sector = parse_sector_amounts(os.environ.get("MIN_BUY_USD_BY_SECTOR", ""))
+        self.sell_by_sector = parse_sector_amounts(os.environ.get("MIN_SELL_USD_BY_SECTOR", ""))
+
+        requested = [
+            k.strip().lower()
+            for k in os.environ.get("ENABLED_SECTORS", "").split(",")
+            if k.strip()
+        ]
+        unknown = [k for k in requested if k not in SECTORS]
+        if unknown:
+            print(f"Secteurs inconnus ignorés: {', '.join(unknown)}")
+        valid = list(dict.fromkeys(k for k in requested if k in SECTORS))
+        self.enabled_sectors = valid or list(DEFAULT_SECTORS)
         self.ignore_plan_sells = env_bool("IGNORE_10B5_1_SELLS")
         self.cluster_days = env_float("CLUSTER_DAYS", 7)
         self.cluster_min = int(env_float("CLUSTER_MIN_INSIDERS", 2))
@@ -562,10 +616,30 @@ class Ctx:
     def notify(self, message: str) -> None:
         send_telegram_alert(self.bot_token, self.chat_id, message)
 
-    def sector(self, cik: str) -> tuple[bool, str, str, str]:
+    def buy_threshold(self, key: str) -> float:
+        if key in self.buy_by_sector:
+            return self.buy_by_sector[key]
+        own = SECTORS[key]["min_buy_usd"]
+        return own if own is not None else self.min_buy_usd
+
+    def sell_threshold(self, key: str) -> float:
+        return self.sell_by_sector.get(key, self.min_sell_usd)
+
+    @property
+    def min_buy_any(self) -> float:
+        """Plus petit seuil d'achat parmi les secteurs actifs (pré-filtre)."""
+        return min(self.buy_threshold(k) for k in self.enabled_sectors)
+
+    @property
+    def min_sell_any(self) -> float:
+        return min(self.sell_threshold(k) for k in self.enabled_sectors)
+
+    def sector(self, cik: str) -> tuple[str | None, str, str, str]:
+        """(clé du secteur ou None, libellé, code SIC, description SIC)."""
         sic, sic_desc = get_company_sic(cik, self.headers, self.sic_cache)
-        matched, label = is_target_sector(sic)
-        return matched, label, sic, sic_desc
+        key = sector_key(sic, self.enabled_sectors)
+        label = SECTORS[key]["label"] if key else ""
+        return key, label, sic, sic_desc
 
     def ticker(self, cik: str) -> str:
         return (self.sic_cache.get(cik.zfill(10)) or {}).get("ticker", "")
@@ -831,14 +905,17 @@ def handle_form4(ctx: Ctx, e: dict) -> None:
     xml_resp = sec_get(xml_url, ctx.headers)
 
     issuer_cik, buys, sells = parse_form4_xml(
-        xml_resp.text, ctx.min_buy_usd, ctx.min_sell_usd
+        xml_resp.text, ctx.min_buy_any, ctx.min_sell_any
     )
     if not (buys or sells) or not issuer_cik:
         return
 
-    matched, sector_label, sic, sic_desc = ctx.sector(issuer_cik)
-    if not matched:
+    key, sector_label, sic, sic_desc = ctx.sector(issuer_cik)
+    if not key:
         return
+
+    buys = [b for b in buys if b["total_usd"] >= ctx.buy_threshold(key)]
+    sells = [s for s in sells if s["total_usd"] >= ctx.sell_threshold(key)]
 
     for b in buys:
         process_buy(ctx, b, issuer_cik, sector_label, sic, sic_desc, xml_url)
@@ -869,9 +946,10 @@ def handle_8k(ctx: Ctx, e: dict) -> None:
         "ticker": ticker,
     }
 
-    matched, sector_label = is_target_sector(sic)
-    if not matched:
+    key = sector_key(sic, ctx.enabled_sectors)
+    if not key:
         return
+    sector_label = SECTORS[key]["label"]
 
     recent = (data.get("filings") or {}).get("recent") or {}
     accessions = recent.get("accessionNumber") or []
@@ -937,11 +1015,11 @@ def handle_form144(ctx: Ctx, e: dict) -> None:
     if total_value <= 0:
         print(f"Form 144 sans valeur lisible: {e['filing_url']}")
         return
-    if total_value < ctx.min_sell_usd:
+    if total_value < ctx.min_sell_any:
         return
 
-    matched, sector_label, sic, sic_desc = ctx.sector(cik)
-    if not matched:
+    key, sector_label, sic, sic_desc = ctx.sector(cik)
+    if not key or total_value < ctx.sell_threshold(key):
         return
     ticker = ctx.ticker(cik)
 
@@ -987,8 +1065,8 @@ def handle_nt(ctx: Ctx, e: dict) -> None:
     if not cik:
         return
 
-    matched, sector_label, sic, sic_desc = ctx.sector(cik)
-    if not matched:
+    key, sector_label, sic, sic_desc = ctx.sector(cik)
+    if not key:
         return
     ticker = ctx.ticker(cik)
 
