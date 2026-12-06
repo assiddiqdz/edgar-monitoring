@@ -47,9 +47,9 @@ jobs:
           MIN_BUY_USD: "10000"
           MIN_SELL_USD: "500000"
           MIN_BUY_USD_BY_SECTOR: "banks=30000,energy=15000"
-          MIN_SELL_USD_BY_SECTOR: "banks=100000"
-          IGNORE_10B5_1_SELLS: "false"
+          MIN_SELL_USD_BY_SECTOR: "tech=1000000,banks=100000"
+          IGNORE_10B5_1_SELLS: "true"
           CLUSTER_DAYS: "7"
           WATCH_8K_ITEMS: "5.02,4.02,3.01,4.01"
-          ENABLED_FEEDS: "4,8-K,144,NT 10-K,NT 10-Q"
+          ENABLED_FEEDS: "4,8-K,NT 10-K,NT 10-Q"
         run: python monitor_form4.py
