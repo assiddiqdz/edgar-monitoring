@@ -1,6 +1,6 @@
 # EDGAR Insider & Filing Monitor
 
-Monitors the SEC EDGAR "latest filings" feeds and sends **Telegram alerts** for signals that can precede a price move in **Tech** and **Biopharma / MedTech** companies. Alerts are written to be readable by beginners: each one explains what it means, rates the strength of the signal, and suggests what to check next. Purchase alerts also include a short AI analysis, produced with free-tier APIs (Groq first, Google Gemini as a fallback).
+Monitors the SEC EDGAR "latest filings" feeds and sends **Telegram alerts** for signals that can precede a price move in the sectors you enable (Tech, Biopharma / MedTech, Regional banks, Energy). Alerts are written to be readable by beginners: each one explains what it means, rates the strength of the signal, and suggests what to check next. Purchase alerts also include a short AI analysis, produced with free-tier APIs (Groq first, Google Gemini as a fallback).
 
 Runs entirely on **GitHub Actions**. No server required. Alert messages are in French.
 
@@ -8,17 +8,29 @@ Runs entirely on **GitHub Actions**. No server required. Alert messages are in F
 
 | Alert | Source | Trigger | Direction |
 | --- | --- | --- | --- |
-| **Insider Buy** | Form 4 | Open-market purchase (code `P`) ≥ `MIN_BUY_USD` | Bullish |
+| **Insider Buy** | Form 4 | Open-market purchase (code `P`) above the sector's buy threshold | Bullish |
 | **Clustered buys** | Form 4 | A different insider buys the same company within `CLUSTER_DAYS` | Bullish (stronger) |
-| **Insider Sell** | Form 4 | Open-market sale (code `S`) ≥ `MIN_SELL_USD` | Bearish (weak signal) |
-| **Form 144** | Form 144 | Notice of a planned insider sale ≥ `MIN_SELL_USD` | Bearish (weak signal) |
+| **Insider Sell** | Form 4 | Open-market sale (code `S`) above the sector's sell threshold | Bearish (weak signal) |
+| **Form 144** | Form 144 | Notice of a planned insider sale above the sector's sell threshold | Bearish (weak signal) |
 | **8-K watch** | 8-K | Selected items filed (see below) | Mostly bearish |
 | **Late filing** | NT 10-K / NT 10-Q | Company announces it will miss its reporting deadline | Bearish |
 
-Every alert is filtered by sector using the issuer's **SIC code**:
+## Sectors
 
-- Biopharma / MedTech: 2833–2836, 3841–3845, 8731
-- Tech: 3570–3579 (hardware), 3670–3679 (semiconductors), 7370–7379 (software / IT services)
+Every alert is filtered by sector using the issuer's **SIC code**. Sectors are enabled with the `ENABLED_SECTORS` variable (default: `tech,biopharma`).
+
+| Key | Sector | SIC codes | Default buy threshold |
+| --- | --- | --- | --- |
+| `tech` | Tech | 3570–3579 (hardware), 3670–3679 (semiconductors), 7370–7379 (software / IT services) | `MIN_BUY_USD` |
+| `biopharma` | Biopharma / MedTech | 2833–2836, 3841–3845, 8731 | `MIN_BUY_USD` |
+| `banks` | Regional banks | 6021, 6022, 6035, 6036 | $25,000 |
+| `energy` | Energy | 1311, 1381, 1382, 1389, 2911 | `MIN_BUY_USD` |
+
+Thresholds are resolved in this order: `MIN_BUY_USD_BY_SECTOR` (for example `banks=30000`), then the sector default from the table above, then the global `MIN_BUY_USD`. Sales and Form 144 notices work the same way with `MIN_SELL_USD_BY_SECTOR` and `MIN_SELL_USD`.
+
+Thresholds only apply to purchases, sales and Form 144 notices. 8-K and late-filing alerts depend on the sector only.
+
+To add a sector, add an entry to the `SECTORS` table at the top of `monitor_form4.py` (label, SIC codes or ranges, optional buy threshold). Double-check SIC codes against the official SEC SIC code list before enabling a new sector.
 
 ## What an alert contains
 
@@ -123,14 +135,18 @@ env:
   TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
   SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
   MIN_BUY_USD: "10000"
+  ENABLED_SECTORS: "tech,biopharma,banks,energy"
 ```
 
 Optional settings (defaults shown). Only add the ones you want to change:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `MIN_BUY_USD` | `10000` | Minimum purchase amount (USD) for a buy alert |
-| `MIN_SELL_USD` | `500000` | Minimum amount (USD) for Form 4 sales and Form 144 notices |
+| `ENABLED_SECTORS` | `tech,biopharma` | Sectors to monitor: `tech`, `biopharma`, `banks`, `energy` |
+| `MIN_BUY_USD` | `10000` | Default minimum purchase amount (USD), used by sectors without their own threshold |
+| `MIN_BUY_USD_BY_SECTOR` | none | Per-sector purchase thresholds, for example `banks=30000,energy=15000` |
+| `MIN_SELL_USD` | `500000` | Default minimum amount (USD) for Form 4 sales and Form 144 notices |
+| `MIN_SELL_USD_BY_SECTOR` | none | Per-sector sale / Form 144 thresholds, for example `banks=100000` |
 | `IGNORE_10B5_1_SELLS` | `false` | Set to `true` to skip sales flagged as Rule 10b5-1 plans |
 | `CLUSTER_DAYS` | `7` | Window used to detect clustered buys |
 | `CLUSTER_MIN_INSIDERS` | `2` | Number of distinct insiders needed for a clustered-buy alert |
@@ -196,14 +212,14 @@ Telegram rejects messages longer than 4,096 characters. Alerts are typically wel
 
 ## Testing
 
-To test without waiting for a real signal, temporarily lower `MIN_BUY_USD` (for example to `100`) and run the workflow manually. Alerts only fire for **new** filings that match both the amount filter and the sector filter, so it can take a while before one appears. Restore the original value afterwards.
+To test without waiting for a real signal, temporarily lower `MIN_BUY_USD` (for example to `100`) and run the workflow manually. Regional banks have their own threshold, so also set `MIN_BUY_USD_BY_SECTOR: "banks=100"` if you want to test them. Alerts only fire for **new** filings that match both the amount filter and the sector filter, so it can take a while before one appears. Restore the original value afterwards.
 
 ## Notes and limitations
 
 - Purchases and sales only cover **open-market transactions** (codes `P` and `S`) on non-derivative securities (shares). Grants, option exercises, tax withholdings and gifts are ignored.
 - Insider sales are a weak signal: many are scheduled in advance (Rule 10b5-1) or motivated by taxes and diversification.
 - The signal strength is a simple rule-based indicator. It does not take the stock price, market capitalization or upcoming earnings into account.
-- Sector filtering relies on the issuer's SIC code from the SEC submissions API.
+- Sector filtering relies on the issuer's SIC code from the SEC submissions API. A company is matched to the first enabled sector that contains its code.
 - The script respects the SEC fair-access guidelines by spacing out its requests.
 - Free-tier AI quotas apply per project or organization, not per key, and can change without notice.
 
