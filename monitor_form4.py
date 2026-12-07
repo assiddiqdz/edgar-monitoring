@@ -1177,12 +1177,23 @@ def send_sell_alert(
     if ctx.was_sent(alert_id):
         return
 
+    holding_line = (
+        f"• <b>Détention :</b> {html.escape(holding_text(s.get('holding', 'D'), s.get('nature', '')))}\n"
+    )
+    if "total_pct" in s:  # parseur récent : part vendue du total, puis de la détention
+        if s["total_pct"] is not None:
+            tb = s["total_before"]
+            holding_line += (
+                f"• <b>Part vendue :</b> ≈ {s['total_pct']:.1f} % du total "
+                f"(il lui reste {tb - s['shares']:,.0f} actions au total)\n"
+            )
+        else:
+            holding_line += "• <b>Part vendue :</b> % du total non déterminable\n"
     after = s["owned_after"]
-    holding_line = ""
     if after is not None and after + s["shares"] > 0:
         pct = s["shares"] / (after + s["shares"]) * 100
-        holding_line = (
-            f"• <b>Part vendue :</b> ≈ {pct:.0f}% de ses actions "
+        holding_line += (
+            f"• <b>Cette détention :</b> {pct:.0f} % vendus "
             f"(il lui en reste {after:,.0f})\n"
         )
     plan_line = (
