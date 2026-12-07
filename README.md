@@ -8,11 +8,11 @@ Runs entirely on **GitHub Actions**. No server required. Alert messages are in F
 
 | Alert | Source | Trigger | Direction |
 | --- | --- | --- | --- |
-| **Insider Buy** | Form 4 | Open-market purchase (code `P`) above the sector's buy threshold | Bullish |
+| **Insider Buy** | Form 4 | Purchase declared with SEC code `P` (open market or private) above the sector's buy threshold | Bullish |
 | **Clustered buys** | Form 4 | A different insider buys the same company within `CLUSTER_DAYS` | Bullish (stronger) |
 | **Insider Sell** | Form 4 | Open-market sale (code `S`) above the sector's sell threshold | Bearish (weak signal) |
 | **Form 144** | Form 144 | Notice of a planned insider sale above the sector's sell threshold | Bearish (weak signal) |
-| **8-K watch** | 8-K | Selected items filed (see below) | Mostly bearish |
+| **8-K watch** | 8-K | Selected items filed (see below) | Mixed: read the item |
 | **Late filing** | NT 10-K / NT 10-Q | Company announces it will miss its reporting deadline | Bearish |
 
 ## Sectors
@@ -282,6 +282,15 @@ A filing that still fails after 4 attempts is written to `.state/dead_letter.jso
 
 The production workflow runs the unit tests before every scan. If a test fails, nothing is scanned or sent.
 
+## Dry run, backlog and state
+
+- **Dry run:** with `DRY_RUN=true`, alerts are printed, but no filing is marked as processed and no state is written. The next real run handles the same filings normally.
+- **Backlog:** if a run reaches its page limit before meeting filings it has already seen, the position is saved as a cursor (`frontiers` in `meta.json`). The next run resumes from there, reading up to 20 pages, so a burst of more than 500 filings is processed over several runs.
+- **Pending filings are per feed:** a filing waiting for a retry is only looked for in the feed it belongs to (`pending_form` in `meta.json`).
+- **Corrupt state:** if a state file cannot be read, a copy is kept as `<file>.corrupt` and the run stops with an error. The state is never reset silently. Writes are atomic (temporary file, then replace).
+- **SEC requests:** 429 and 5xx responses, and network errors, are retried with exponential backoff and `Retry-After`.
+- **Missing data:** a filing with a missing XML, CIK, accession, `items` field or value is retried, never recorded as "no signal".
+
 ## Telegram limits
 
 Telegram rejects messages longer than 4,096 characters. Alerts are typically well below that, but as a safeguard the clustered-buy list is capped at 10 insiders, and a message that is still too long is sent as plain text and truncated instead of failing. If Telegram answers with a rate limit (`429`), the script waits and retries once.
@@ -292,7 +301,10 @@ To test without waiting for a real signal, temporarily lower `MIN_BUY_USD` (for 
 
 ## Notes and limitations
 
-- Purchases and sales only cover **open-market transactions** (codes `P` and `S`) on non-derivative securities (shares). Grants, option exercises, tax withholdings and gifts are ignored.
+- Only **non-derivative** securities (Table I) are monitored. Code `P` is a purchase in the open market **or a private purchase**: the form does not say how it was financed. Code `S` is a sale. Derivatives (Table II: options, warrants) are not monitored, and their amounts are never mixed with shares.
+- Several security classes in one Form 4 (for example Common and Preferred Stock) are grouped separately, and no total is computed across classes.
+- Form 4/A amendments are not monitored yet. An amendment that corrects an earlier alert will not update it.
+- Footnotes (for example the weighted-average price note) are not displayed yet.
 - Insider sales are a weak signal: many are scheduled in advance (Rule 10b5-1) or motivated by taxes and diversification.
 - The signal strength is a simple rule-based indicator. It does not take the stock price, market capitalization or upcoming earnings into account, and its predictive value has **not** been backtested yet.
 - A Form 4 lists one holding per line: direct and indirect holdings of the same insider on the same day are reported as separate purchases.
