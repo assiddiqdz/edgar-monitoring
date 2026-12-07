@@ -16,3 +16,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-07T13:35:21Z,8k,ELMD,"Electromed, Inc.",0001488917,Biopharma / Santé,,,,2026-12-07,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1488917/000143774926038981/0001437749-26-038981-index.htm,v1
 2026-12-07T13:35:22Z,8k,CYRX,"Cryoport, Inc.",0001124524,Biopharma / Santé,,,,2026-12-07,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1124524/000110465926135035/0001104659-26-135035-index.htm,v1
 2026-12-07T13:35:23Z,8k,AIAI,AIAI Holdings Corp,0002096362,Tech,,,,2026-12-07,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/2096362/000149315226055521/0001493152-26-055521-index.htm,v1
+2026-12-07T13:40:20Z,8k,RARE,Ultragenyx Pharmaceutical Inc.,0001515673,Biopharma / Santé,,,,2026-12-07,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1515673/000119312526488949/0001193125-26-488949-index.htm,v1
