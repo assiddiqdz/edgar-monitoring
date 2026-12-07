@@ -23,13 +23,15 @@ JOURNAL_FILE = Path("signals/journal.csv")  # journal des alertes (base du backt
 
 MAX_SEEN = 10000
 MAX_SENT = 5000
+MAX_DEAD = 500
+DEAD_FILE = Path(".state/dead_letter.json")  # déclarations abandonnées
 MAX_ATTEMPTS = 4  # tentatives avant d'abandonner une déclaration qui échoue
 MAX_PAGES = 5  # pages du flux lues par run
 PAGE_SIZE = 100
 HISTORY_KEEP_DAYS = 30
 MAX_HISTORY = 2000
 TELEGRAM_MAX = 4096
-SCORE_VERSION = "v1"  # version des règles de scoring (pour comparer plus tard)
+SCORE_VERSION = "v2"  # version des règles de scoring (pour comparer plus tard)
 
 FEED_TEMPLATE = (
     "https://www.sec.gov/cgi-bin/browse-edgar"
@@ -269,6 +271,14 @@ def append_journal(rows: list[dict]) -> None:
             writer.writerow({k: safe_cell(v) for k, v in row.items()})
 
 
+def holding_text(holding: str, nature: str) -> str:
+    if holding == "I":
+        return f"indirecte ({nature})" if nature else "indirecte (compte non précisé)"
+    if holding == "D":
+        return "directe"
+    return "inconnue"
+
+
 def usd(x: float) -> str:
     return f"${x:,.0f}"
 
@@ -339,8 +349,7 @@ def sec_get(url: str, headers: dict[str, str]) -> requests.Response:
 
 def send_telegram_alert(bot_token: str, chat_id: str, message: str) -> None:
     if not bot_token or not chat_id:
-        print(message)
-        return
+        raise RuntimeError("TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID manquant")
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     payload = {
         "chat_id": chat_id,
@@ -633,6 +642,12 @@ class Ctx:
     def __init__(self) -> None:
         self.bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
         self.chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        self.dry_run = env_bool("DRY_RUN")
+        if not self.dry_run and (not self.bot_token or not self.chat_id):
+            raise ValueError(
+                "TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID sont requis. "
+                "Pour tester sans envoyer, définissez DRY_RUN=true."
+            )
         user_agent = os.environ.get("SEC_USER_AGENT", "").strip()
         if not user_agent or "@" not in user_agent:
             raise ValueError(
@@ -680,7 +695,10 @@ class Ctx:
         """Envoie l'alerte une seule fois par identifiant, même en cas de reprise."""
         if alert_id in self.sent:
             return
-        send_telegram_alert(self.bot_token, self.chat_id, message)
+        if self.dry_run:
+            print(f"[DRY_RUN] alerte non envoyée ({alert_id})")
+            return
+        send_telegram_alert(self.bot_token, self.chat_id, message)  # lève si échec
         self.sent.add(alert_id)
         self.sent_list.append(alert_id)
         if row is not None:
@@ -732,7 +750,7 @@ def sector_line(label: str, sic: str, sic_desc: str) -> str:
 # Form 4 : achats (P), achats groupés, grosses ventes (S)
 # --------------------------------------------------------------------------
 def parse_form4_xml(
-    xml_text: str, min_buy_usd: float, min_sell_usd: float
+    xml_text: str, min_buy_usd: float, min_sell_usd: float, accession: str = ""
 ) -> tuple[str, list[dict], list[dict]]:
     """Lit un Form 4 : tous les déclarants, et les lignes P/S regroupées.
 
@@ -777,6 +795,12 @@ def parse_form4_xml(
     if is_ten_pct:
         roles.append("10% Owner")
     role_str = ", ".join(roles) if roles else "Initié"
+    # Déclaration conjointe : rien ne dit quel déclarant a fait quelle transaction.
+    # Règle conservatrice : un seul « insider », pas de bonus de rôle.
+    joint = len(names) > 1
+    joint_roles = role_str if joint else ""
+    if joint:
+        role_str = "Déclaration conjointe (attribution ambiguë)"
 
     # Case "plan 10b5-1" cochée sur le formulaire (vente programmée à l'avance)
     plan_10b5_1 = (root.findtext("aff10b5One") or "").strip().lower() in {
@@ -807,6 +831,9 @@ def parse_form4_xml(
         holding = (
             tx.findtext(".//ownershipNature/directOrIndirectOwnership/value") or ""
         ).strip().upper()
+        nature = (
+            tx.findtext(".//ownershipNature/natureOfOwnership/value") or ""
+        ).strip()
         after_txt = (
             tx.findtext(".//postTransactionAmounts/sharesOwnedFollowingTransaction/value")
             or ""
@@ -817,7 +844,7 @@ def parse_form4_xml(
             owned_after = None
 
         g = groups.setdefault(
-            (tx_code, tx_date, holding),
+            (tx_code, tx_date, holding, nature),
             {"shares": 0.0, "total": 0.0, "owned_after": None, "lines": 0},
         )
         g["shares"] += shares
@@ -827,7 +854,7 @@ def parse_form4_xml(
             g["owned_after"] = owned_after  # position après la dernière ligne
 
     buys, sells = [], []
-    for (tx_code, tx_date, _holding), g in groups.items():
+    for (tx_code, tx_date, holding, nature), g in groups.items():
         if g["shares"] <= 0:
             continue
         item = {
@@ -842,6 +869,11 @@ def parse_form4_xml(
             "owned_after": g["owned_after"],
             "plan_10b5_1": plan_10b5_1,
             "lines": g["lines"],
+            "holding": holding,
+            "nature": nature,
+            "accession": accession,
+            "joint": joint,
+            "joint_roles": joint_roles,
         }
         if tx_code == "P" and g["total"] >= min_buy_usd:
             buys.append(item)
@@ -944,8 +976,17 @@ def process_buy(
     Idempotent : rejouer le même achat ne renvoie aucune alerte déjà envoyée.
     """
     owner_norm = norm(b["owner"])
-    sig = f"{issuer_cik}|{owner_norm}|{b['date']}|{b['shares']:.2f}|{b['price']:.4f}"
-    ref_ts = tx_epoch(b["date"]) or time.time()
+    holding = b.get("holding", "D")
+    nature = norm(b.get("nature", ""))
+    accession = b.get("accession", "")
+    sig = (
+        f"{accession}|{issuer_cik}|{owner_norm}|{b['date']}|{holding}|{nature}|"
+        f"{b['shares']:.2f}|{b['price']:.4f}"
+    )
+    # Pas de date de transaction valide : jamais de cluster (on ne met pas l'heure de détection à la place)
+    tx_ts = tx_epoch(b["date"])
+    clusterable = tx_ts is not None
+    ref_ts = tx_ts or 0.0
     window = ctx.cluster_days * 86400
 
     record = next((h for h in ctx.history if h.get("sig") == sig), None)
@@ -964,6 +1005,7 @@ def process_buy(
             "seen_ts": time.time(),  # moment de la détection
             "filed": filed,  # date de dépôt SEC (flux)
             "alertable": alertable,
+            "clusterable": clusterable,
         }
         ctx.history.append(record)
     elif alertable and not record.get("alertable", True):
@@ -974,6 +1016,8 @@ def process_buy(
         h for h in ctx.history
         if h.get("cik") == issuer_cik
         and h.get("sig") != sig
+        and h.get("clusterable", True)
+        and clusterable
         and abs(ref_ts - h.get("ts", ref_ts)) <= window
     ]
     prior.sort(key=lambda h: h.get("ts", 0))
@@ -1000,6 +1044,7 @@ def process_buy(
             f"• <b>Montant :</b> <b>{usd(b['total_usd'])}</b> "
             f"({b['shares']:,.0f} actions @ ${b['price']:.2f}{lines_note})\n"
             f"• <b>Date transaction :</b> {html.escape(b['date'] or 'N/A')}\n"
+            + f"• <b>Détention :</b> {html.escape(holding_text(holding, b.get('nature', '')))}\n"
             + signal_line(level, dots, why)
             + quick_links(b["ticker"])
             + f"• <a href=\"{html.escape(xml_url)}\">Voir le Form 4 sur SEC EDGAR</a>"
@@ -1037,6 +1082,7 @@ def process_buy(
         owner_norm not in prior_owners
         and len(distinct) >= ctx.cluster_min
         and group_has_alertable
+        and clusterable
     ):
         cluster_id = f"cluster|{issuer_cik}|{owner_norm}|{b['date']}"
         if not ctx.was_sent(cluster_id):
@@ -1112,13 +1158,17 @@ def send_sell_alert(
 def handle_form4(ctx: Ctx, e: dict) -> None:
     xml_url = find_xml_url(e["filing_url"], ctx.headers)
     if not xml_url:
-        return
+        raise RetryLater(f"XML introuvable: {e['filing_url']}")
+    acc_match = ACC_RE.search(f"{e.get('id', '')} {e['filing_url']}")
+    accession = acc_match.group(1) if acc_match else ""
     xml_resp = sec_get(xml_url, ctx.headers)
 
     issuer_cik, buys, sells = parse_form4_xml(
-        xml_resp.text, ctx.parse_buy_floor, ctx.min_sell_any
+        xml_resp.text, ctx.parse_buy_floor, ctx.min_sell_any, accession=accession
     )
-    if not (buys or sells) or not issuer_cik:
+    if not issuer_cik:
+        raise RetryLater(f"émetteur absent du XML: {e['filing_url']}")
+    if not (buys or sells):
         return
 
     key, sector_label, sic, sic_desc = ctx.sector(issuer_cik)
@@ -1177,10 +1227,10 @@ def handle_8k(ctx: Ctx, e: dict) -> None:
         raise RetryLater(acc)  # pas encore listé : on réessaie au prochain run
     idx = accessions.index(acc)
 
-    try:
-        raw_items = (recent.get("items") or [])[idx]
-    except IndexError:
-        raw_items = ""
+    items_col = recent.get("items")
+    if not isinstance(items_col, list) or len(items_col) <= idx:
+        raise RetryLater(f"champ items absent ou incomplet pour {acc}")
+    raw_items = items_col[idx] or ""
     items = [i.strip() for i in raw_items.split(",") if i.strip()]
     hits = [i for i in items if i in ctx.watch_items]
     if not hits:
@@ -1240,7 +1290,7 @@ def handle_form144(ctx: Ctx, e: dict) -> None:
 
     xml_url = find_xml_url(e["filing_url"], ctx.headers)
     if not xml_url:
-        return
+        raise RetryLater(f"XML introuvable: {e['filing_url']}")
     root = ET.fromstring(sec_get(xml_url, ctx.headers).text)
 
     _, title_name, title_cik = parse_title(e["title"])
@@ -1393,7 +1443,8 @@ def parse_entry(entry: ET.Element) -> dict:
 
 
 def fetch_feed(
-    form: str, headers: dict[str, str], seen: set, max_pages: int = MAX_PAGES
+    form: str, headers: dict[str, str], seen: set, max_pages: int = MAX_PAGES,
+    pending: set | None = None,
 ) -> list[ET.Element]:
     """Lit les pages du flux (plus récent d'abord) jusqu'aux déclarations déjà vues."""
     collected: list[ET.Element] = []
@@ -1405,8 +1456,10 @@ def fetch_feed(
         collected.extend(entries)
         if len(entries) < PAGE_SIZE:
             break
-        if any(parse_entry(en)["key"] in seen for en in entries):
-            break  # on a rejoint ce qui a déjà été traité
+        keys = {parse_entry(en)["key"] for en in collected}
+        remaining = (pending or set()) - keys  # dépôts en attente pas encore relus
+        if not remaining and any(parse_entry(en)["key"] in seen for en in entries):
+            break  # on a rejoint l'existant et plus rien n'est en attente
     else:
         if max_pages > 1:
             print(
@@ -1414,6 +1467,19 @@ def fetch_feed(
                 "(des déclarations anciennes ont pu être manquées)"
             )
     return collected
+
+
+def notify_technical(ctx: Ctx, text: str) -> None:
+    """Alerte technique (ne compte pas comme alerte d'investissement)."""
+    if ctx.dry_run:
+        print(f"[DRY_RUN] {text}")
+        return
+    try:
+        send_telegram_alert(
+            ctx.bot_token, ctx.chat_id, "<b>⚙️ Moniteur</b>\n" + html.escape(text)
+        )
+    except Exception as exc:
+        print(f"Alerte technique non envoyée: {exc}")
 
 
 def main() -> None:
@@ -1441,6 +1507,18 @@ def main() -> None:
     if seen_list:
         initialized.add("4")  # le flux Form 4 tournait déjà avant cette version
 
+    dead_list = load_json_file(DEAD_FILE, [])
+    dead_list = dead_list if isinstance(dead_list, list) else []
+
+    replay = {k.strip() for k in os.environ.get("REPLAY_KEYS", "").split(",") if k.strip()}
+    if replay:
+        seen -= replay
+        seen_list = [k for k in seen_list if k not in replay]
+        for k in replay:
+            attempts.pop(k, None)
+        dead_list = [d for d in dead_list if d.get("key") not in replay]
+        print(f"Rejeu demandé pour {len(replay)} déclaration(s)")
+
     enabled = [
         f.strip() for f in os.environ.get("ENABLED_FEEDS", "").split(",") if f.strip()
     ] or ALL_FEEDS
@@ -1462,6 +1540,7 @@ def main() -> None:
                 "attempts": dict(list(pending.items())[-500:]),
             },
         )
+        save_json_file(DEAD_FILE, dead_list[-MAX_DEAD:])
         append_journal(ctx.journal_rows)
         ctx.journal_rows = []
 
@@ -1477,7 +1556,8 @@ def main() -> None:
             first_run = form not in initialized
             try:
                 entries = fetch_feed(
-                    form, ctx.headers, seen, 1 if first_run else MAX_PAGES
+                    form, ctx.headers, seen, 1 if first_run else MAX_PAGES,
+                    pending=set(attempts),
                 )
             except Exception as exc:
                 print(f"Flux {form} indisponible: {exc}")
@@ -1510,6 +1590,16 @@ def main() -> None:
                             f"Abandon après {n} tentatives: {e['filing_url']} "
                             f"({form}): {exc!r}"
                         )
+                        dead_list.append({
+                            "key": key, "form": form, "url": e["filing_url"],
+                            "attempts": n, "last_error": repr(exc),
+                            "abandoned_at": now_iso(),
+                        })
+                        notify_technical(ctx, (
+                            f"Déclaration abandonnée ({form}) après {n} tentatives.\n"
+                            f"Clé : {key}\nURL : {e['filing_url']}\nErreur : {exc!r}\n"
+                            "Pour la rejouer : REPLAY_KEYS=<clé>."
+                        ))
                         seen.add(key)
                         seen_list.append(key)
                         attempts.pop(key, None)
