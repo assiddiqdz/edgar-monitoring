@@ -36,7 +36,7 @@ To add a sector, add an entry to the `SECTORS` table at the top of `monitor_form
 
 Core details depend on the alert type:
 
-- **Insider Buy**: company and ticker, sector, insider name and role, amount, shares and price, transaction date, link to the Form 4. Several lines of the same Form 4 (same date, same type of holding) are **added up** before comparing to the threshold, so a purchase split into small lots is detected. Joint filings list all reporting owners.
+- **Insider Buy**: company and ticker, sector, insider name and role, amount, shares and price, transaction date, link to the Form 4. Several lines of the same Form 4 (same date, same type of holding) are **added up** before comparing to the threshold, so a purchase split into small lots is detected. Joint filings are handled conservatively: see "Joint filings and holdings" below.
 - **Clustered buys**: the list of insiders involved (up to 10), the amount each bought, and the total. Sent in addition to the regular Insider Buy alert.
 - **Insider Sell**: same fields as a buy, plus the share of the insider's holdings that was sold and whether the Form 4 indicates a **Rule 10b5-1 plan** (a sale scheduled in advance, which is a weaker signal).
 - **Form 144**: seller, relationship to the issuer, estimated value, planned sale date. It is a notice: the sale has not happened yet.
@@ -160,7 +160,9 @@ Optional settings (defaults shown). Only add the ones you want to change:
 | `CLUSTER_MIN_INSIDERS` | `2` | Number of distinct insiders needed for a clustered-buy alert |
 | `CLUSTER_MIN_USD` | `5000` | Smallest purchase that still counts toward a cluster (it does not trigger an alert by itself) |
 | `WATCH_8K_ITEMS` | `5.02,4.02,3.01,4.01` | 8-K items that trigger an alert. Item `5.02` is noisy: remove it to cut alerts |
-| `ENABLED_FEEDS` | `4,8-K,144,NT 10-K,NT 10-Q` | Feeds to monitor. Remove one to disable that alert type |
+| `DRY_RUN` | `false` | Set to `true` to print alerts to the logs instead of sending them. Nothing is recorded as sent |
+| `REPLAY_KEYS` | none | Comma-separated filing keys to reprocess in one run (see "Dead letter and replay") |
+| `ENABLED_FEEDS` | `4,8-K,144,NT 10-K,NT 10-Q` (code default) | Feeds to monitor. The production workflow uses `4,8-K,NT 10-K,NT 10-Q`: Form 144 is off because Form 4 sales report the same sales |
 
 ## Running it every 5 minutes
 
@@ -218,7 +220,7 @@ If one SEC feed is unavailable, the others keep working. The workflow only fails
 
 ## Reliability
 
-- **No filing is lost on a temporary error.** A filing is marked as processed only after it has been handled successfully. If the SEC, Telegram or an XML download fails, it is retried on the next runs (up to 4 attempts, then abandoned with a log line).
+- **No filing is lost on a temporary error.** A filing is marked as processed only after it has been handled successfully. If the SEC, Telegram or an XML download fails, it is retried on the next runs (up to 4 attempts, then moved to the dead letter file).
 - **Retries never duplicate alerts.** Every alert has a stable identifier stored in `sent_alerts.json`, and it is only recorded once Telegram accepted the message.
 - **Pagination.** Each run reads up to 5 pages of 100 entries per feed, stopping as soon as it reaches filings it has already seen, so a burst of filings does not push older ones out of reach. Filings are processed from oldest to newest. A log line warns if the pages read never reached known filings.
 - **State is saved after each feed**, and also if the run is interrupted by an unexpected error.
@@ -257,6 +259,26 @@ Unit tests run without any network access and cover parsing (aggregation of line
 ```
 python -m unittest discover -s tests -v
 ```
+
+## Configuration safety
+
+- The script refuses to start without `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, so a missing secret cannot silently consume filings. To test the pipeline without sending anything, set `DRY_RUN=true`.
+- An alert is recorded as sent only after Telegram accepted it. Delivery is **at least once**: if Telegram accepts a message but the response is lost, the alert can be sent again on the next run. Each alert has a stable identifier in `sent_alerts.json`, and the journal only records alerts that were sent.
+
+## Dead letter and replay
+
+A filing that still fails after 4 attempts is written to `.state/dead_letter.json` (key, URL, form, attempts, last error, date), and a technical alert with its key is sent to Telegram. Once the cause is fixed, reprocess it by setting `REPLAY_KEYS` to that key for one run, then remove the variable.
+
+## Joint filings and holdings
+
+- A Form 4 filed jointly by several reporting owners counts as **one insider**, with the role "Déclaration conjointe (attribution ambiguë)". No role bonus is applied, because the filing does not say which owner made which transaction.
+- Lines are grouped by date, transaction code, direct/indirect holding and nature of ownership (for example "By Trust"). Each group has its own position, so two indirect accounts on the same day are never merged.
+- The position change is computed for that group only. It is a change in that account, not necessarily in the insider's total holdings. The alert shows whether the holding is direct or indirect.
+- A filing whose XML or required fields are missing is retried, never recorded as "no signal".
+
+## Tests in production
+
+The production workflow runs the unit tests before every scan. If a test fails, nothing is scanned or sent.
 
 ## Telegram limits
 
