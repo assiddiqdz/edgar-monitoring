@@ -26,6 +26,7 @@ ENV_KEYS = [
     "MIN_SELL_USD_BY_SECTOR", "IGNORE_10B5_1_SELLS", "CLUSTER_DAYS",
     "CLUSTER_MIN_INSIDERS", "CLUSTER_MIN_USD", "WATCH_8K_ITEMS", "ENABLED_FEEDS",
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "GROQ_API_KEY", "GEMINI_API_KEY",
+    "DRY_RUN", "REPLAY_KEYS", "ENABLED_FEEDS",
 ]
 
 
@@ -89,6 +90,8 @@ class BaseTest(unittest.TestCase):
     def setUp(self):
         self._env = {k: os.environ.pop(k, None) for k in ENV_KEYS}
         os.environ["MIN_BUY_USD"] = "10000"
+        os.environ["TELEGRAM_BOT_TOKEN"] = "t"
+        os.environ["TELEGRAM_CHAT_ID"] = "c"
         self.sent = []
         patches = [
             mock.patch.object(m, "send_telegram_alert",
@@ -159,8 +162,9 @@ class ParseForm4Tests(unittest.TestCase):
         _, buys, _ = m.parse_form4_xml(xml, 10000, 500000)
         b = buys[0]
         self.assertEqual(b["owner"], "Alice A / Fund LP")
-        for part in ("Director", "Officer (CEO)", "10% Owner"):
-            self.assertIn(part, b["role"])
+        self.assertEqual(b["role"], "Déclaration conjointe (attribution ambiguë)")
+        self.assertNotIn("CEO", b["role"])
+        self.assertIn("Officer (CEO)", b["joint_roles"])
 
     def test_plan_10b5_1_flag(self):
         xml = form4_xml([("S", 60000, 10, "2026-12-01", 1)], plan="1")
@@ -511,6 +515,213 @@ class HelperTests(unittest.TestCase):
             m.parse_analysis('{"poste": "a", "taille": "b"}')
         ok = m.parse_analysis('```json\n{"poste": "a", "taille": "b", "lecture": "c"}\n```')
         self.assertEqual(ok, {"poste": "a", "taille": "b", "lecture": "c"})
+
+
+def indirect_xml(rows):
+    """rows : (date, actions, prix, position_après, nature du compte), tous en 'I'."""
+    tx = "".join(
+        "<nonDerivativeTransaction><transactionDate><value>%s</value></transactionDate>"
+        "<transactionCoding><transactionCode>P</transactionCode></transactionCoding>"
+        "<transactionAmounts><transactionShares><value>%s</value></transactionShares>"
+        "<transactionPricePerShare><value>%s</value></transactionPricePerShare></transactionAmounts>"
+        "<postTransactionAmounts><sharesOwnedFollowingTransaction><value>%s</value>"
+        "</sharesOwnedFollowingTransaction></postTransactionAmounts>"
+        "<ownershipNature><directOrIndirectOwnership><value>I</value></directOrIndirectOwnership>"
+        "<natureOfOwnership><value>%s</value></natureOfOwnership></ownershipNature>"
+        "</nonDerivativeTransaction>" % (d, sh, pr, after, nat)
+        for d, sh, pr, after, nat in rows
+    )
+    return (
+        "<ownershipDocument><aff10b5One>0</aff10b5One><issuer><issuerCik>0000111111</issuerCik>"
+        "<issuerName>TestCo</issuerName><issuerTradingSymbol>TST</issuerTradingSymbol></issuer>"
+        "<reportingOwner><reportingOwnerId><rptOwnerName>Alice A</rptOwnerName></reportingOwnerId>"
+        "<reportingOwnerRelationship><isOfficer>1</isOfficer><officerTitle>CEO</officerTitle>"
+        "</reportingOwnerRelationship></reportingOwner>"
+        "<nonDerivativeTable>%s</nonDerivativeTable></ownershipDocument>" % tx
+    )
+
+
+class P0TelegramTests(unittest.TestCase):
+    def setUp(self):
+        self._env = {k: os.environ.pop(k, None) for k in ENV_KEYS}
+        os.environ["MIN_BUY_USD"] = "10000"
+
+    def tearDown(self):
+        for k in ENV_KEYS:
+            os.environ.pop(k, None)
+        for k, v in self._env.items():
+            if v is not None:
+                os.environ[k] = v
+
+    def test_missing_telegram_config_refuses_to_start(self):
+        with self.assertRaises(ValueError):
+            m.Ctx()
+
+    def test_missing_telegram_config_refuses_to_send(self):
+        with self.assertRaises(RuntimeError):
+            m.send_telegram_alert("", "", "x")
+
+    def test_dry_run_starts_and_records_nothing(self):
+        os.environ["DRY_RUN"] = "true"
+        ctx = m.Ctx()
+        with mock.patch.object(m, "send_telegram_alert") as send:
+            ctx.notify("msg", "alert-x", {"alert_type": "buy"})
+        send.assert_not_called()
+        self.assertFalse(ctx.was_sent("alert-x"))
+        self.assertEqual(ctx.journal_rows, [])
+
+    def test_failed_send_is_not_recorded(self):
+        os.environ["TELEGRAM_BOT_TOKEN"] = "t"
+        os.environ["TELEGRAM_CHAT_ID"] = "c"
+        ctx = m.Ctx()
+        with mock.patch.object(m, "send_telegram_alert", side_effect=RuntimeError("down")):
+            with self.assertRaises(RuntimeError):
+                ctx.notify("msg", "alert-y", {"alert_type": "buy"})
+        self.assertFalse(ctx.was_sent("alert-y"))
+        self.assertEqual(ctx.journal_rows, [])
+
+
+class P1HoldingTests(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.ctx = m.Ctx()
+
+    def test_two_indirect_accounts_same_day_are_not_merged(self):
+        xml = indirect_xml([(day(0), 1000, 10, 5000, "By IRA"), (day(0), 1000, 10, 9000, "By Trust")])
+        _, buys, _ = m.parse_form4_xml(xml, 1000, 500000)
+        self.assertEqual(len(buys), 2)
+        self.assertEqual(sorted(b["nature"] for b in buys), ["By IRA", "By Trust"])
+        self.assertEqual({b["owned_after"] for b in buys}, {5000.0, 9000.0})
+
+    def test_same_shares_and_price_in_different_accounts_do_not_collide(self):
+        xml = indirect_xml([(day(0), 1000, 10, 5000, "By IRA"), (day(0), 1000, 10, 9000, "By Trust")])
+        _, buys, _ = m.parse_form4_xml(xml, 1000, 500000)
+        for b in buys:
+            m.process_buy(self.ctx, b, "0000111111", "Tech", "7372", "Software",
+                          "http://x", "f", True)
+        self.assertEqual(sum("Insider Buy" in s for s in self.sent), 2)
+        self.assertEqual(len(self.ctx.history), 2)
+
+    def test_direct_and_indirect_same_numbers_do_not_collide(self):
+        b1 = make_buy(owner="Alice A")
+        b2 = dict(make_buy(owner="Alice A"), holding="I", nature="By Trust")
+        for b in (b1, b2):
+            m.process_buy(self.ctx, b, "0000111111", "Tech", "7372", "Software",
+                          "http://x", "f", True)
+        self.assertEqual(len(self.ctx.history), 2)
+
+    def test_missing_transaction_date_never_clusters(self):
+        for owner in ("Alice A", "Bob B"):
+            b = make_buy(owner=owner)
+            b["date"] = ""
+            m.process_buy(self.ctx, b, "0000111111", "Tech", "7372", "Software",
+                          "http://x", "f", True)
+        self.assertFalse(any("Achats groupés" in s.split("\n")[0] for s in self.sent))
+
+    def test_alert_shows_holding(self):
+        b = dict(make_buy(), holding="I", nature="By Trust")
+        m.process_buy(self.ctx, b, "0000111111", "Tech", "7372", "Software",
+                      "http://x", "f", True)
+        self.assertIn("indirecte (By Trust)", self.sent[0])
+
+
+class P1HandlerTests(BaseTest):
+    def test_form4_without_xml_is_retried(self):
+        ctx = m.Ctx()
+        with mock.patch.object(m, "find_xml_url", return_value=None):
+            with self.assertRaises(m.RetryLater):
+                m.handle_form4(ctx, {"filing_url": "http://idx", "updated": ""})
+
+    def test_form144_without_xml_is_retried(self):
+        ctx = m.Ctx()
+        with mock.patch.object(m, "find_xml_url", return_value=None):
+            with self.assertRaises(m.RetryLater):
+                m.handle_form144(ctx, {"filing_url": "http://idx",
+                                       "title": "144 - Foo (0000012345) (Subject)"})
+
+    def test_8k_missing_items_is_retried_not_marked_empty(self):
+        ctx = m.Ctx()
+        data = {"sic": "7372", "sicDescription": "Software", "name": "Foo", "tickers": ["FOO"],
+                "filings": {"recent": {"accessionNumber": ["0001104659-26-000001"],
+                                       "filingDate": ["2026-12-04"]}}}
+        e = {"id": "urn:tag:sec.gov,2008:accession-number=0001104659-26-000001",
+             "title": "8-K - Foo (0000012345) (Filer)",
+             "filing_url": "http://x/0001104659-26-000001-index.htm", "key": "k"}
+        with mock.patch.object(m, "fetch_submissions", return_value=data):
+            with self.assertRaises(m.RetryLater):
+                m.handle_8k(ctx, e)
+        self.assertEqual(self.sent, [])
+
+
+class P1PendingPaginationTests(BaseTest):
+    def test_pending_entry_beyond_a_seen_page_is_reached(self):
+        pages = {
+            0: [f"n{i}" for i in range(99)] + ["old0"],
+            100: [f"m{i}" for i in range(99)] + ["pend"],
+        }
+        calls = []
+
+        def fake_get(url, headers):
+            start = int(url.split("start=")[1].split("&")[0])
+            calls.append(start)
+            return mock.Mock(text=atom_page(pages.get(start, [])))
+
+        with mock.patch.object(m, "sec_get", side_effect=fake_get):
+            entries = m.fetch_feed("4", {}, {"old0"}, 5, pending={"pend"})
+        keys = [m.parse_entry(en)["key"] for en in entries]
+        self.assertIn("pend", keys)
+        self.assertIn(100, calls)
+
+
+class P1MainTests(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self._cwd = os.getcwd()
+        self._tmp = tempfile.TemporaryDirectory()
+        os.chdir(self._tmp.name)
+        os.environ["ENABLED_FEEDS"] = "4"
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self):
+        os.chdir(self._cwd)
+        self._tmp.cleanup()
+
+    def entries(self, keys):
+        return list(ET.fromstring(atom_page(keys)).findall("{http://www.w3.org/2005/Atom}entry"))
+
+    def state(self, name):
+        return json.loads(Path(".state", name).read_text())
+
+    def preinit(self, meta=None):
+        Path(".state").mkdir()
+        Path(".state/seen_accessions.json").write_text(json.dumps(["old"]))
+        if meta is not None:
+            Path(".state/meta.json").write_text(json.dumps(meta))
+
+    def run_main(self, handler, keys, env=None):
+        os.environ.update(env or {})
+        with mock.patch.object(m, "fetch_feed", return_value=self.entries(keys)), \
+             mock.patch.dict(m.HANDLERS, {"4": handler}):
+            m.main()
+
+    def test_abandoned_filing_goes_to_dead_letter_and_alerts(self):
+        self.preinit(meta={"initialized_feeds": ["4"], "attempts": {"a": m.MAX_ATTEMPTS - 1}})
+
+        def boom(ctx, e):
+            raise RuntimeError("XML invalide")
+
+        self.run_main(boom, ["a"])
+        dead = self.state("dead_letter.json")
+        self.assertEqual(dead[0]["key"], "a")
+        self.assertEqual(dead[0]["attempts"], m.MAX_ATTEMPTS)
+        self.assertTrue(any("Déclaration abandonnée" in s for s in self.sent))
+        self.assertIn("a", self.state("seen_accessions.json"))
+
+    def test_replay_reprocesses_a_seen_filing(self):
+        self.preinit()
+        calls = []
+        self.run_main(lambda ctx, e: calls.append(e["key"]), ["old"], env={"REPLAY_KEYS": "old"})
+        self.assertEqual(calls, ["old"])
 
 
 if __name__ == "__main__":
