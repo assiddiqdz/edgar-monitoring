@@ -6,3 +6,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-07T05:15:28Z,8k,PBAM,"Private Bancorp of America, Inc.",0001705284,Banques régionales,,,,2026-12-04,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1705284/000170528426000019/0001705284-26-000019-index.htm,v1
 2026-12-07T11:05:17Z,buy,ELTK,ELTEK LTD,0001024672,Tech,Nissan Yitzhak,Director,2026-12-03,2026-12-07T06:00:55-05:00,12688,2200,5.7672,Faible,0,,https://www.sec.gov/Archives/edgar/data/1024672/000117891326005539/ownership.xml,v1
 2026-12-07T11:05:21Z,8k,BZAI,"Blaize Holdings, Inc.",0001871638,Tech,,,,2026-12-07,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1871638/000187163826000097/0001871638-26-000097-index.htm,v1
+2026-12-07T11:15:35Z,nt,BIOM,"BIOMOLECULAR LIFE HOLDINGS, INC.",0001091326,Biopharma / Santé,,,,2026-12-07T06:08:57-05:00,,,,,,NT 10-Q,https://www.sec.gov/Archives/edgar/data/1091326/000149315226055488/0001493152-26-055488-index.htm,v1
