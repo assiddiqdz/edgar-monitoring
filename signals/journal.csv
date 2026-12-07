@@ -57,3 +57,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-07T21:50:44Z,8k,AIAI,AIAI Holdings Corp,0002096362,Tech,,,,2026-12-07,,,,,,3.01,https://www.sec.gov/Archives/edgar/data/2096362/000149315226055665/0001493152-26-055665-index.htm,v1
 2026-12-07T22:05:34Z,8k,PODC,"PodcastOne, Inc.",0001940177,Tech,,,,2026-12-07,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1940177/000121390026127330/0001213900-26-127330-index.htm,v1
 2026-12-07T22:05:34Z,8k,ASBP,"Aspire-Lakewood Holdings, Inc.",0001847345,Biopharma / Santé,,,,2026-12-07,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1847345/000149315226055685/0001493152-26-055685-index.htm,v1
+2026-12-07T22:25:24Z,8k,TRIP,"TripAdvisor, Inc.",0001526520,Tech,,,,2026-12-07,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1526520/000119312526489916/0001193125-26-489916-index.htm,v1
