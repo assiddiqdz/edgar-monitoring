@@ -4,3 +4,5 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-07T05:15:26Z,8k,GUTS,"FRACTYL HEALTH, INC.",0001572616,Biopharma / Santé,,,,2026-12-04,,,,,,3.01,https://www.sec.gov/Archives/edgar/data/1572616/000119312526488409/0001193125-26-488409-index.htm,v1
 2026-12-07T05:15:26Z,8k,FTCI,"FTC Solar, Inc.",0001828161,Tech,,,,2026-12-04,,,,,,3.01,https://www.sec.gov/Archives/edgar/data/1828161/000119312526488410/0001193125-26-488410-index.htm,v1
 2026-12-07T05:15:28Z,8k,PBAM,"Private Bancorp of America, Inc.",0001705284,Banques régionales,,,,2026-12-04,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1705284/000170528426000019/0001705284-26-000019-index.htm,v1
+2026-12-07T11:05:17Z,buy,ELTK,ELTEK LTD,0001024672,Tech,Nissan Yitzhak,Director,2026-12-03,2026-12-07T06:00:55-05:00,12688,2200,5.7672,Faible,0,,https://www.sec.gov/Archives/edgar/data/1024672/000117891326005539/ownership.xml,v1
+2026-12-07T11:05:21Z,8k,BZAI,"Blaize Holdings, Inc.",0001871638,Tech,,,,2026-12-07,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1871638/000187163826000097/0001871638-26-000097-index.htm,v1
