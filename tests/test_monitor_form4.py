@@ -724,5 +724,60 @@ class P1MainTests(BaseTest):
         self.assertEqual(calls, ["old"])
 
 
+class PEDRegressionTests(BaseTest):
+    """Régression sur le Form 4 réel de PEDEVCO (fixture tests/fixtures/section16_ped.xml)."""
+    FIXTURE = Path(__file__).resolve().parent / "fixtures" / "section16_ped.xml"
+    ACCESSION = "0001654954-26-010388"
+
+    def setUp(self):
+        super().setUp()
+        self.xml = self.FIXTURE.read_text(encoding="utf-8")
+        self.ctx = m.Ctx()
+
+    def parse(self):
+        _, buys, sells = m.parse_form4_xml(self.xml, 10000, 500000, accession=self.ACCESSION)
+        self.assertEqual(len(buys), 1)
+        self.assertEqual(sells, [])
+        return buys[0]
+
+    def test_parse_matches_manual_reading_of_the_xml(self):
+        b = self.parse()
+        self.assertEqual(b["ticker"], "PED")
+        self.assertEqual(b["date"], "2026-12-03")
+        self.assertEqual(b["shares"], 2000)
+        self.assertAlmostEqual(b["price"], 9.5)
+        self.assertAlmostEqual(b["total_usd"], 19000)
+        self.assertEqual(b["holding"], "I")
+        self.assertIn("Roth IRA", b["nature"])
+        self.assertEqual(b["owned_after"], 4000)  # position après sur le compte Roth
+        self.assertEqual(b["accession"], self.ACCESSION)
+
+    def test_total_position_includes_the_direct_holding(self):
+        b = self.parse()
+        self.assertTrue(b["total_known"])
+        self.assertEqual(b["total_after"], 60695)   # 56 695 directes + 4 000 Roth
+        self.assertEqual(b["total_before"], 58695)  # avant l'achat de 2 000
+        self.assertAlmostEqual(b["total_pct"], 2000 / 58695 * 100, places=3)
+
+    def test_score_uses_total_position_not_the_roth_account(self):
+        b = self.parse()
+        level, _, _, pts = m.signal_level(
+            b["role"], b["total_usd"], b["shares"], None, 1, position_pct=b["total_pct"]
+        )
+        self.assertEqual(pts, 2)          # rôle CEO seulement ; position +3 % ; montant < 50 000 $
+        self.assertEqual(level, "Faible")
+
+    def test_alert_shows_total_and_account_variation(self):
+        b = self.parse()
+        m.process_buy(self.ctx, b, "0001141197", "Biopharma / Santé", "2834", "x",
+                      "http://x/section16.xml", "f", True)
+        msg = self.sent[0]
+        self.assertIn("+3.4 % du total", msg)
+        self.assertIn("+100 % de cette détention", msg)
+        self.assertIn("indirecte (Held in a Roth IRA", msg)
+        self.assertIn("Faible", msg)
+        self.assertNotIn("Moyen", msg)
+
+
 if __name__ == "__main__":
     unittest.main()
