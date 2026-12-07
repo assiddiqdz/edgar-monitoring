@@ -31,7 +31,7 @@ PAGE_SIZE = 100
 HISTORY_KEEP_DAYS = 30
 MAX_HISTORY = 2000
 TELEGRAM_MAX = 4096
-SCORE_VERSION = "v2"  # version des règles de scoring (pour comparer plus tard)
+SCORE_VERSION = "v3"  # version des règles de scoring (pour comparer plus tard)
 
 FEED_TEMPLATE = (
     "https://www.sec.gov/cgi-bin/browse-edgar"
@@ -279,6 +279,26 @@ def holding_text(holding: str, nature: str) -> str:
     return "inconnue"
 
 
+def position_text(b: dict) -> str:
+    """Variation affichée : part du total (si connue) et part de la détention concernée."""
+    out = []
+    if "total_pct" in b:
+        if b["total_pct"] is not None:
+            tb = b["total_before"]
+            out.append(
+                f"{b['total_pct']:+.1f} % du total "
+                f"({tb:,.0f} → {tb + b['shares']:,.0f} actions)"
+            )
+        else:
+            out.append("% du total non déterminable")
+    after = b.get("owned_after")
+    if after is not None:
+        before = after - b["shares"]
+        if before >= 1:
+            out.append(f"+{b['shares'] / before * 100:.0f} % de cette détention")
+    return " ; ".join(out)
+
+
 def usd(x: float) -> str:
     return f"${x:,.0f}"
 
@@ -506,7 +526,7 @@ def analyze_buy(data: dict) -> dict | None:
 
 def buy_facts(b: dict, sector_label: str) -> dict:
     """Faits calculés en Python : le modèle n'a plus qu'à les formuler."""
-    after = b.get("owned_after")
+    after = None if "total_pct" in b else b.get("owned_after")
     before = after - b["shares"] if after is not None else None
     if before is None or before < 0:
         position = "inconnue"
@@ -525,7 +545,7 @@ def buy_facts(b: dict, sector_label: str) -> dict:
         "montant_usd": round(b["total_usd"]),
         "actions": round(b["shares"]),
         "prix_par_action": round(b["price"], 2),
-        "variation_de_sa_position": position,
+        "variation_de_sa_position": position_text(b) or position,
         "date": b["date"],
     }
 
@@ -583,6 +603,7 @@ def signal_level(
     shares: float | None,
     owned_after: float | None,
     cluster_size: int,
+    position_pct: float | None = None,
 ) -> tuple[str, str, list[str], int]:
     """Niveau de signal indicatif (règles simples et visibles, pas une prédiction)."""
     pts = 0
@@ -603,7 +624,14 @@ def signal_level(
         pts += 1
         why.append("montant notable")
 
-    if owned_after is not None and shares:
+    if position_pct is not None:
+        if position_pct >= 50:
+            pts += 2
+            why.append(f"+{position_pct:.0f}% du total")
+        elif position_pct >= 10:
+            pts += 1
+            why.append(f"+{position_pct:.0f}% du total")
+    elif owned_after is not None and shares:
         before = owned_after - shares
         if before >= 1:
             pct = shares / before * 100
@@ -807,6 +835,41 @@ def parse_form4_xml(
         "1", "true", "y", "yes",
     }
 
+    def _num(text):
+        try:
+            return float(str(text).replace(",", "").strip())
+        except (ValueError, TypeError):
+            return None
+
+    def _bucket_key(el: ET.Element) -> tuple[str, str]:
+        hold = (el.findtext(".//ownershipNature/directOrIndirectOwnership/value") or "").strip().upper()
+        nat = (el.findtext(".//ownershipNature/natureOfOwnership/value") or "").strip()
+        return hold, nat
+
+    # Position totale du déclarant : une valeur par détention (direct / compte indirect),
+    # prise après transaction. Le tableau des détentions donne les lignes sans transaction.
+    buckets: dict[tuple[str, str], float] = {}
+    net_change = 0.0
+    for tx in root.findall(".//nonDerivativeTransaction"):
+        sh = _num(tx.findtext(".//transactionAmounts/transactionShares/value")) or 0.0
+        ad = (tx.findtext(".//transactionAmounts/transactionAcquiredDisposedCode/value") or "").strip().upper()
+        net_change += sh if ad == "A" else (-sh if ad == "D" else 0.0)
+        after = _num(tx.findtext(".//postTransactionAmounts/sharesOwnedFollowingTransaction/value"))
+        if after is not None:
+            buckets[_bucket_key(tx)] = after
+    holding_rows = root.findall(".//nonDerivativeHolding")
+    for h in holding_rows:
+        after = _num(h.findtext(".//postTransactionAmounts/sharesOwnedFollowingTransaction/value"))
+        key = _bucket_key(h)
+        if after is not None and key not in buckets:
+            buckets[key] = after
+    # Pas de position totale fiable pour une déclaration conjointe ou sans tableau des détentions
+    total_known = bool(holding_rows) and not joint and bool(buckets)
+    total_after = sum(buckets.values()) if total_known else None
+    total_before = (total_after - net_change) if total_known else None
+    if total_before is not None and total_before <= 0:
+        total_before = None
+
     groups: dict[tuple[str, str, str], dict] = {}
     for tx in root.findall(".//nonDerivativeTransaction"):
         tx_code = (
@@ -874,6 +937,10 @@ def parse_form4_xml(
             "accession": accession,
             "joint": joint,
             "joint_roles": joint_roles,
+            "total_known": total_known,
+            "total_before": total_before,
+            "total_after": total_after,
+            "total_pct": (g["shares"] / total_before * 100) if total_before else None,
         }
         if tx_code == "P" and g["total"] >= min_buy_usd:
             buys.append(item)
@@ -1027,9 +1094,15 @@ def process_buy(
     # Alerte d'achat classique (seulement au-dessus du seuil du secteur)
     buy_id = f"buy|{sig}"
     if alertable and not ctx.was_sent(buy_id):
-        level, dots, why, pts = signal_level(
-            b["role"], b["total_usd"], b["shares"], b["owned_after"], len(distinct)
-        )
+        if "total_pct" in b:  # parseur récent : seule la position totale compte
+            level, dots, why, pts = signal_level(
+                b["role"], b["total_usd"], b["shares"], None, len(distinct),
+                position_pct=b["total_pct"],
+            )
+        else:
+            level, dots, why, pts = signal_level(
+                b["role"], b["total_usd"], b["shares"], b["owned_after"], len(distinct)
+            )
         analysis = analyze_buy(buy_facts(b, sector_label))
         lines_note = (
             f", {b['lines']} lignes regroupées" if b.get("lines", 1) > 1 else ""
@@ -1045,6 +1118,7 @@ def process_buy(
             f"({b['shares']:,.0f} actions @ ${b['price']:.2f}{lines_note})\n"
             f"• <b>Date transaction :</b> {html.escape(b['date'] or 'N/A')}\n"
             + f"• <b>Détention :</b> {html.escape(holding_text(holding, b.get('nature', '')))}\n"
+            + (f"• <b>Variation :</b> {html.escape(position_text(b))}\n" if position_text(b) else "")
             + signal_line(level, dots, why)
             + quick_links(b["ticker"])
             + f"• <a href=\"{html.escape(xml_url)}\">Voir le Form 4 sur SEC EDGAR</a>"
