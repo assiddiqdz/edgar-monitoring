@@ -1,0 +1,6 @@
+detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amount_usd,shares,price,signal,signal_points,reasons,link,score_version
+2026-12-07T05:15:22Z,8k,QNT,Quantinuum Inc.,0002110105,Tech,,,,2026-12-04,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/2110105/000162828026077449/0001628280-26-077449-index.htm,v1
+2026-12-07T05:15:23Z,8k,POWI,POWER INTEGRATIONS INC,0000833640,Tech,,,,2026-12-04,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/833640/000083364026000158/0000833640-26-000158-index.htm,v1
+2026-12-07T05:15:26Z,8k,GUTS,"FRACTYL HEALTH, INC.",0001572616,Biopharma / Santé,,,,2026-12-04,,,,,,3.01,https://www.sec.gov/Archives/edgar/data/1572616/000119312526488409/0001193125-26-488409-index.htm,v1
+2026-12-07T05:15:26Z,8k,FTCI,"FTC Solar, Inc.",0001828161,Tech,,,,2026-12-04,,,,,,3.01,https://www.sec.gov/Archives/edgar/data/1828161/000119312526488410/0001193125-26-488410-index.htm,v1
+2026-12-07T05:15:28Z,8k,PBAM,"Private Bancorp of America, Inc.",0001705284,Banques régionales,,,,2026-12-04,,,,,,5.02,https://www.sec.gov/Archives/edgar/data/1705284/000170528426000019/0001705284-26-000019-index.htm,v1
