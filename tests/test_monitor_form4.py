@@ -813,5 +813,167 @@ class PEDSaleTests(BaseTest):
         self.assertIn("indirecte (Held in a Roth IRA", msg)
 
 
+def tx_block(code, ad, date, shares, price, after, holding, nature="", title="Common Stock"):
+    return (
+        "<nonDerivativeTransaction><securityTitle><value>%s</value></securityTitle>"
+        "<transactionDate><value>%s</value></transactionDate>"
+        "<transactionCoding><transactionCode>%s</transactionCode></transactionCoding>"
+        "<transactionAmounts><transactionShares><value>%s</value></transactionShares>"
+        "<transactionPricePerShare><value>%s</value></transactionPricePerShare>"
+        "<transactionAcquiredDisposedCode><value>%s</value></transactionAcquiredDisposedCode>"
+        "</transactionAmounts><postTransactionAmounts><sharesOwnedFollowingTransaction>"
+        "<value>%s</value></sharesOwnedFollowingTransaction></postTransactionAmounts>"
+        "<ownershipNature><directOrIndirectOwnership><value>%s</value></directOrIndirectOwnership>"
+        "<natureOfOwnership><value>%s</value></natureOfOwnership></ownershipNature>"
+        "</nonDerivativeTransaction>" % (title, date, code, shares, price, ad, after, holding, nature)
+    )
+
+
+def doc_xml(tx, holdings=""):
+    return (
+        "<ownershipDocument><aff10b5One>0</aff10b5One><issuer><issuerCik>0000111111</issuerCik>"
+        "<issuerName>TestCo</issuerName><issuerTradingSymbol>TST</issuerTradingSymbol></issuer>"
+        "<reportingOwner><reportingOwnerId><rptOwnerName>Alice A</rptOwnerName></reportingOwnerId>"
+        "<reportingOwnerRelationship><isOfficer>1</isOfficer><officerTitle>CEO</officerTitle>"
+        "</reportingOwnerRelationship></reportingOwner>"
+        "<nonDerivativeTable>%s%s</nonDerivativeTable></ownershipDocument>" % (tx, holdings)
+    )
+
+
+class SecurityTitleTests(BaseTest):
+    def test_two_classes_are_not_grouped_together(self):
+        xml = doc_xml(
+            tx_block("P", "A", day(0), 1000, 10, 5000, "I", "By Trust", "Common Stock")
+            + tx_block("P", "A", day(0), 1000, 10, 9000, "I", "By Trust", "Preferred Stock")
+        )
+        _, buys, _ = m.parse_form4_xml(xml, 1000, 500000, accession="0001-26-000001")
+        self.assertEqual(len(buys), 2)
+        self.assertEqual(sorted(b["security_title"] for b in buys),
+                         ["Common Stock", "Preferred Stock"])
+
+    def test_total_position_is_not_computed_across_classes(self):
+        holdings = (
+            "<nonDerivativeHolding><securityTitle><value>Preferred Stock</value></securityTitle>"
+            "<postTransactionAmounts><sharesOwnedFollowingTransaction><value>500</value>"
+            "</sharesOwnedFollowingTransaction></postTransactionAmounts><ownershipNature>"
+            "<directOrIndirectOwnership><value>D</value></directOrIndirectOwnership>"
+            "</ownershipNature></nonDerivativeHolding>"
+        )
+        xml = doc_xml(tx_block("P", "A", day(0), 1000, 10, 5000, "D"), holdings)
+        _, buys, _ = m.parse_form4_xml(xml, 1000, 500000)
+        self.assertFalse(buys[0]["total_known"])
+        self.assertIsNone(buys[0]["total_pct"])
+
+
+class SellIdentifierTests(BaseTest):
+    def test_identical_sales_in_two_accounts_both_alert(self):
+        xml = doc_xml(
+            tx_block("S", "D", day(0), 1000, 10, 5000, "I", "By IRA")
+            + tx_block("S", "D", day(0), 1000, 10, 9000, "I", "By Trust")
+        )
+        ctx = m.Ctx()
+        _, _, sells = m.parse_form4_xml(xml, 1000, 1000, accession="0001-26-000002")
+        self.assertEqual(len(sells), 2)
+        for s in sells:
+            m.send_sell_alert(ctx, s, "0000111111", "Tech", "7372", "x", "http://x", "f")
+        self.assertEqual(len(self.sent), 2)
+
+
+class DryRunStateTests(P1MainTests):
+    def test_dry_run_does_not_consume_the_filing(self):
+        self.preinit()
+        before = Path(".state/seen_accessions.json").read_text()
+
+        def alerting(ctx, e):
+            ctx.notify("msg", "alert-" + e["key"], {"alert_type": "buy"})
+
+        self.run_main(alerting, ["a"], env={"DRY_RUN": "true"})
+        self.assertEqual(self.sent, [])
+        self.assertEqual(Path(".state/seen_accessions.json").read_text(), before)
+        os.environ.pop("DRY_RUN", None)
+        self.run_main(alerting, ["a"], env={"DRY_RUN": ""})
+        self.assertEqual(len(self.sent), 1)
+
+    def test_pending_is_passed_only_to_its_own_feed(self):
+        self.preinit(meta={"initialized_feeds": ["4"], "attempts": {"x": 1},
+                           "pending_form": {"x": "8-K"}})
+        captured = []
+
+        def fake(form, headers, seen, max_pages=None, pending=None, frontier=None, info=None):
+            captured.append((form, set(pending or ())))
+            return []
+
+        with mock.patch.object(m, "fetch_feed", side_effect=fake):
+            m.main()
+        self.assertEqual(captured, [("4", set())])
+
+
+class BacklogTests(BaseTest):
+    def test_600_filings_are_all_reached_over_several_runs(self):
+        keys = [f"k{i}" for i in range(600)]  # k0 = le plus récent
+
+        def fake_get(url, headers):
+            start = int(url.split("start=")[1].split("&")[0])
+            return mock.Mock(text=atom_page(keys[start:start + m.PAGE_SIZE]))
+
+        seen: set = set()
+        frontier = None
+        runs = 0
+        with mock.patch.object(m, "sec_get", side_effect=fake_get):
+            while runs < 5:
+                runs += 1
+                info: dict = {}
+                entries = m.fetch_feed("4", {}, seen, m.MAX_PAGES,
+                                       frontier=frontier, info=info)
+                seen.update(m.parse_entry(en)["key"] for en in entries)
+                frontier = info.get("frontier")
+                if frontier is None:
+                    break
+        self.assertEqual(seen, set(keys))
+        self.assertLessEqual(runs, 2)
+
+
+class HttpAndStateTests(unittest.TestCase):
+    def test_429_is_retried_then_succeeds(self):
+        ok = mock.Mock(status_code=200)
+        ok.raise_for_status = lambda: None
+        limited = mock.Mock(status_code=429, headers={"Retry-After": "1"})
+        with mock.patch.object(m.requests, "get", side_effect=[limited, ok]) as get, \
+             mock.patch.object(m.time, "sleep"):
+            resp = m.sec_get("http://x", {})
+        self.assertIs(resp, ok)
+        self.assertEqual(get.call_count, 2)
+
+    def test_corrupt_state_is_kept_and_never_reset_silently(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "seen.json"
+            path.write_text("{pas du json")
+            with self.assertRaises(RuntimeError):
+                m.load_json_file(path, [])
+            self.assertTrue((Path(d) / "seen.json.corrupt").exists())
+            with self.assertRaises(RuntimeError):  # toujours bloqué tant que ce n'est pas corrigé
+                m.load_json_file(path, [])
+
+
+class UniformRetryTests(BaseTest):
+    def test_nt_without_cik_is_retried(self):
+        with self.assertRaises(m.RetryLater):
+            m.handle_nt(m.Ctx(), {"title": "NT 10-K - Foo", "filing_url": "x", "id": ""})
+
+    def test_8k_without_cik_is_retried(self):
+        with self.assertRaises(m.RetryLater):
+            m.handle_8k(m.Ctx(), {"title": "8-K - Foo", "id": "urn:0001104659-26-000001",
+                                  "filing_url": "x"})
+
+    def test_form144_without_value_is_retried(self):
+        xml = ("<edgarSubmission><formData><issuerInfo><issuerCik>0000012345</issuerCik>"
+               "</issuerInfo></formData></edgarSubmission>")
+        with mock.patch.object(m, "find_xml_url", return_value="http://x/f.xml"), \
+             mock.patch.object(m, "sec_get", return_value=mock.Mock(text=xml)):
+            with self.assertRaises(m.RetryLater):
+                m.handle_form144(m.Ctx(), {"filing_url": "http://idx",
+                                           "title": "144 - Foo (0000012345) (Subject)"})
+
+
 if __name__ == "__main__":
     unittest.main()
