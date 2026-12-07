@@ -24,6 +24,8 @@ JOURNAL_FILE = Path("signals/journal.csv")  # journal des alertes (base du backt
 MAX_SEEN = 10000
 MAX_SENT = 5000
 MAX_DEAD = 500
+BACKLOG_MAX_PAGES = 20  # pages lues pour rattraper un backlog (curseur)
+RETRY_STATUS = {429, 500, 502, 503, 504}
 DEAD_FILE = Path(".state/dead_letter.json")  # déclarations abandonnées
 MAX_ATTEMPTS = 4  # tentatives avant d'abandonner une déclaration qui échoue
 MAX_PAGES = 5  # pages du flux lues par run
@@ -31,7 +33,7 @@ PAGE_SIZE = 100
 HISTORY_KEEP_DAYS = 30
 MAX_HISTORY = 2000
 TELEGRAM_MAX = 4096
-SCORE_VERSION = "v3"  # version des règles de scoring (pour comparer plus tard)
+SCORE_VERSION = "v4"  # version des règles de scoring (pour comparer plus tard)
 
 FEED_TEMPLATE = (
     "https://www.sec.gov/cgi-bin/browse-edgar"
@@ -126,8 +128,8 @@ ITEM_MEANINGS = {
 # --------------------------------------------------------------------------
 MEANINGS = {
     "buy": (
-        "Un achat sur le marché, payé de sa poche, est en général un signal plus "
-        "fort qu'une attribution d'actions. Il ne garantit pas une hausse."
+        "Achat déclaré avec le code SEC P (marché ouvert ou privé). Le formulaire "
+        "ne dit pas comment il a été financé. Il ne garantit pas une hausse."
     ),
     "cluster": (
         "Quand plusieurs initiés achètent en même temps, le signal est "
@@ -152,6 +154,10 @@ MEANINGS = {
     ),
 }
 CHECKLISTS = {
+    "neutral": (
+        "À lire : ce dépôt peut être positif, négatif ou neutre. Le texte de "
+        "l'item précise la nature de l'événement."
+    ),
     "bull": (
         "À vérifier : le titre a-t-il déjà beaucoup monté ? La société est-elle "
         "petite (donc plus risquée) ? Y a-t-il des résultats bientôt ?"
@@ -319,13 +325,22 @@ def load_json_file(path: Path, default):
         return default
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return default
+    except (ValueError, OSError) as exc:
+        # On ne remet JAMAIS un état vide en silence : copie de sauvegarde + erreur
+        corrupt = path.with_name(path.name + ".corrupt")
+        corrupt.write_text(path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+        raise RuntimeError(
+            f"État illisible ({path}) : copie conservée dans {corrupt}. "
+            "Corriger ou supprimer le fichier avant de relancer."
+        ) from exc
 
 
 def save_json_file(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data), encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, path)  # remplacement atomique
+
 
 
 def sector_key(sic_code: str, enabled: list[str]) -> str | None:
@@ -360,11 +375,29 @@ def sum_local(root: ET.Element, name: str) -> float:
 # --------------------------------------------------------------------------
 # Accès SEC / Telegram
 # --------------------------------------------------------------------------
-def sec_get(url: str, headers: dict[str, str]) -> requests.Response:
-    time.sleep(0.15)  # respecte la limite de débit de la SEC
-    resp = requests.get(url, headers=headers, timeout=20)
-    resp.raise_for_status()
-    return resp
+def sec_get(url: str, headers: dict[str, str], attempts: int = 4) -> requests.Response:
+    """GET SEC avec backoff exponentiel, respect de Retry-After (429 / 5xx / réseau)."""
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        time.sleep(0.15)  # respecte la limite de débit de la SEC
+        wait = 2 ** attempt
+        try:
+            resp = requests.get(url, headers=headers, timeout=20)
+        except requests.RequestException as exc:
+            last_exc = exc
+        else:
+            if resp.status_code not in RETRY_STATUS:
+                resp.raise_for_status()
+                return resp
+            last_exc = requests.HTTPError(f"HTTP {resp.status_code} sur {url}")
+            try:
+                wait = float(resp.headers.get("Retry-After", wait))
+            except (TypeError, ValueError):
+                pass
+        if attempt < attempts - 1:
+            time.sleep(min(wait, 30))
+    raise last_exc  # type: ignore[misc]
+
 
 
 def send_telegram_alert(bot_token: str, chat_id: str, message: str) -> None:
@@ -864,7 +897,9 @@ def parse_form4_xml(
         if after is not None and key not in buckets:
             buckets[key] = after
     # Pas de position totale fiable pour une déclaration conjointe ou sans tableau des détentions
-    total_known = bool(holding_rows) and not joint and bool(buckets)
+    # Plusieurs classes de titres (Common / Preferred...) : on ne mélange jamais leurs quantités
+    titles_seen = {(el.findtext("value") or "").strip() for el in root.findall(".//securityTitle")}
+    total_known = bool(holding_rows) and not joint and bool(buckets) and len(titles_seen) <= 1
     total_after = sum(buckets.values()) if total_known else None
     total_before = (total_after - net_change) if total_known else None
     if total_before is not None and total_before <= 0:
@@ -897,6 +932,7 @@ def parse_form4_xml(
         nature = (
             tx.findtext(".//ownershipNature/natureOfOwnership/value") or ""
         ).strip()
+        title = (tx.findtext(".//securityTitle/value") or "").strip()
         after_txt = (
             tx.findtext(".//postTransactionAmounts/sharesOwnedFollowingTransaction/value")
             or ""
@@ -907,7 +943,7 @@ def parse_form4_xml(
             owned_after = None
 
         g = groups.setdefault(
-            (tx_code, tx_date, holding, nature),
+            (tx_code, tx_date, holding, nature, title),
             {"shares": 0.0, "total": 0.0, "owned_after": None, "lines": 0},
         )
         g["shares"] += shares
@@ -917,7 +953,7 @@ def parse_form4_xml(
             g["owned_after"] = owned_after  # position après la dernière ligne
 
     buys, sells = [], []
-    for (tx_code, tx_date, holding, nature), g in groups.items():
+    for (tx_code, tx_date, holding, nature, title), g in groups.items():
         if g["shares"] <= 0:
             continue
         item = {
@@ -937,6 +973,7 @@ def parse_form4_xml(
             "accession": accession,
             "joint": joint,
             "joint_roles": joint_roles,
+            "security_title": title,
             "total_known": total_known,
             "total_before": total_before,
             "total_after": total_after,
@@ -1171,7 +1208,8 @@ def send_sell_alert(
     xml_url: str, filed: str,
 ) -> None:
     alert_id = (
-        f"sell|{issuer_cik}|{norm(s['owner'])}|{s['date']}|"
+        f"sell|{s.get('accession', '')}|{issuer_cik}|{norm(s['owner'])}|{s['date']}|"
+        f"{s.get('holding', '')}|{norm(s.get('nature', ''))}|{s.get('security_title', '')}|"
         f"{s['shares']:.2f}|{s['price']:.4f}"
     )
     if ctx.was_sent(alert_id):
@@ -1284,7 +1322,7 @@ def handle_8k(ctx: Ctx, e: dict) -> None:
     _, name, cik = parse_title(e["title"])
     acc_match = ACC_RE.search(f"{e['id']} {e['filing_url']}")
     if not cik or not acc_match:
-        return
+        raise RetryLater(f"CIK ou accession absent: {e['title']}")
     acc = acc_match.group(1)
     alert_id = f"8k|{acc}"
     if ctx.was_sent(alert_id):
@@ -1346,7 +1384,7 @@ def handle_8k(ctx: Ctx, e: dict) -> None:
         + quick_links(ticker)
         + f"• <a href=\"{html.escape(e['filing_url'])}\">Voir le 8-K sur SEC EDGAR</a>"
         + ("\n\n" + "\n".join(meaning_lines) if meaning_lines else "")
-        + checklist("bear")
+        + checklist("neutral")
     )
     ctx.notify(
         msg,
@@ -1382,13 +1420,12 @@ def handle_form144(ctx: Ctx, e: dict) -> None:
     cik = find_local(root, "issuerCik") or title_cik
     name = find_local(root, "issuerName") or title_name or "Inconnu"
     if not cik:
-        return
+        raise RetryLater(f"CIK absent du Form 144: {e['filing_url']}")
 
     total_value = sum_local(root, "aggregateMarketValue")
     units = sum_local(root, "noOfUnitsSold")
     if total_value <= 0:
-        print(f"Form 144 sans valeur lisible: {e['filing_url']}")
-        return
+        raise RetryLater(f"Form 144 sans valeur lisible: {e['filing_url']}")
     if total_value < ctx.min_sell_any:
         return
 
@@ -1454,7 +1491,7 @@ def handle_form144(ctx: Ctx, e: dict) -> None:
 def handle_nt(ctx: Ctx, e: dict) -> None:
     form, name, cik = parse_title(e["title"])
     if not cik:
-        return
+        raise RetryLater(f"CIK absent du titre: {e['title']}")
     acc_match = ACC_RE.search(f"{e.get('id', '')} {e['filing_url']}")
     alert_id = f"nt|{acc_match.group(1) if acc_match else e['filing_url']}"
     if ctx.was_sent(alert_id):
@@ -1529,29 +1566,49 @@ def parse_entry(entry: ET.Element) -> dict:
 
 def fetch_feed(
     form: str, headers: dict[str, str], seen: set, max_pages: int = MAX_PAGES,
-    pending: set | None = None,
+    pending: set | None = None, frontier: str | None = None, info: dict | None = None,
 ) -> list[ET.Element]:
-    """Lit les pages du flux (plus récent d'abord) jusqu'aux déclarations déjà vues."""
+    """Lit le flux du plus récent au plus ancien.
+
+    - Sans curseur : s'arrête sur une page contenant un dépôt déjà vu, quand plus rien
+      n'est en attente.
+    - Avec `frontier` (clé du dernier dépôt lu au run précédent, backlog) : reprend après
+      ce dépôt, sans s'arrêter sur les dépôts déjà vus, jusqu'à BACKLOG_MAX_PAGES.
+    - `info["frontier"]` reçoit la clé où reprendre au run suivant, ou None.
+    """
     collected: list[ET.Element] = []
-    for page in range(max_pages):
+    found = frontier is None
+    limit = max_pages if frontier is None else max(max_pages, BACKLOG_MAX_PAGES)
+    natural_end = False
+    for page in range(limit):
         url = FEED_TEMPLATE.format(
             form=quote_plus(form), start=page * PAGE_SIZE, count=PAGE_SIZE
         )
         entries = ET.fromstring(sec_get(url, headers).text).findall("atom:entry", ATOM_NS)
         collected.extend(entries)
+        page_keys = [parse_entry(en)["key"] for en in entries]
+        if not found and frontier in page_keys:
+            found = True
         if len(entries) < PAGE_SIZE:
+            natural_end = True
             break
+        if frontier is not None:
+            continue  # reprise de backlog : on ne s'arrête que sur fin de flux ou limite
         keys = {parse_entry(en)["key"] for en in collected}
-        remaining = (pending or set()) - keys  # dépôts en attente pas encore relus
-        if not remaining and any(parse_entry(en)["key"] in seen for en in entries):
-            break  # on a rejoint l'existant et plus rien n'est en attente
-    else:
-        if max_pages > 1:
-            print(
-                f"Flux {form}: {max_pages} pages lues sans rejoindre l'existant "
-                "(des déclarations anciennes ont pu être manquées)"
-            )
+        remaining = (pending or set()) - keys
+        if not remaining and any(k in seen for k in page_keys):
+            natural_end = True
+            break
+
+    if info is not None:
+        last = parse_entry(collected[-1])["key"] if collected else None
+        if frontier is not None and not found:
+            print(f"Flux {form}: curseur de reprise introuvable, backlog possiblement perdu")
+        info["frontier"] = None if (natural_end or not collected or not found) else last
+    if not natural_end:
+        print(f"Flux {form}: limite de pages atteinte, la suite sera lue au prochain run")
     return collected
+
 
 
 def notify_technical(ctx: Ctx, text: str) -> None:
@@ -1584,16 +1641,20 @@ def main() -> None:
     ctx.sent_list = sent_list if isinstance(sent_list, list) else []
     ctx.sent = set(ctx.sent_list)
 
+    dead_list = load_json_file(DEAD_FILE, [])
+    dead_list = dead_list if isinstance(dead_list, list) else []
+
     meta = load_json_file(META_FILE, {})
     meta = meta if isinstance(meta, dict) else {}
     initialized = set(meta.get("initialized_feeds", []))
     attempts = meta.get("attempts", {})
     attempts = attempts if isinstance(attempts, dict) else {}
+    pending_form = meta.get("pending_form", {})
+    pending_form = pending_form if isinstance(pending_form, dict) else {}
+    frontiers = meta.get("frontiers", {})
+    frontiers = frontiers if isinstance(frontiers, dict) else {}
     if seen_list:
         initialized.add("4")  # le flux Form 4 tournait déjà avant cette version
-
-    dead_list = load_json_file(DEAD_FILE, [])
-    dead_list = dead_list if isinstance(dead_list, list) else []
 
     replay = {k.strip() for k in os.environ.get("REPLAY_KEYS", "").split(",") if k.strip()}
     if replay:
@@ -1601,6 +1662,7 @@ def main() -> None:
         seen_list = [k for k in seen_list if k not in replay]
         for k in replay:
             attempts.pop(k, None)
+            pending_form.pop(k, None)
         dead_list = [d for d in dead_list if d.get("key") not in replay]
         print(f"Rejeu demandé pour {len(replay)} déclaration(s)")
 
@@ -1609,23 +1671,27 @@ def main() -> None:
     ] or ALL_FEEDS
 
     def save_all() -> None:
+        if ctx.dry_run:
+            return  # un essai à blanc ne consomme aucun dépôt ni ne modifie l'état
         cutoff = time.time() - HISTORY_KEEP_DAYS * 86400
         ctx.history = [
             h for h in ctx.history if h.get("seen_ts", h.get("ts", 0)) >= cutoff
         ][-MAX_HISTORY:]
-        pending = {k: v for k, v in attempts.items() if k not in seen}
+        pending_keys = {k: v for k, v in attempts.items() if k not in seen}
         save_json_file(STATE_FILE, seen_list[-MAX_SEEN:])
         save_json_file(SIC_CACHE_FILE, ctx.sic_cache)
         save_json_file(HISTORY_FILE, ctx.history)
         save_json_file(SENT_FILE, ctx.sent_list[-MAX_SENT:])
+        save_json_file(DEAD_FILE, dead_list[-MAX_DEAD:])
         save_json_file(
             META_FILE,
             {
                 "initialized_feeds": sorted(initialized),
-                "attempts": dict(list(pending.items())[-500:]),
+                "attempts": dict(list(pending_keys.items())[-500:]),
+                "pending_form": {k: pending_form.get(k, "") for k in pending_keys},
+                "frontiers": {f: k for f, k in frontiers.items() if k},
             },
         )
-        save_json_file(DEAD_FILE, dead_list[-MAX_DEAD:])
         append_journal(ctx.journal_rows)
         ctx.journal_rows = []
 
@@ -1639,10 +1705,13 @@ def main() -> None:
 
             # Premier passage sur un flux : on marque tout comme vu, sans alerter
             first_run = form not in initialized
+            info: dict = {}
             try:
                 entries = fetch_feed(
                     form, ctx.headers, seen, 1 if first_run else MAX_PAGES,
-                    pending=set(attempts),
+                    pending={k for k in attempts if pending_form.get(k) == form},
+                    frontier=None if first_run else frontiers.get(form),
+                    info=info,
                 )
             except Exception as exc:
                 print(f"Flux {form} indisponible: {exc}")
@@ -1650,6 +1719,7 @@ def main() -> None:
                 continue
             if first_run:
                 print(f"Flux {form}: initialisation (aucune alerte sur l'existant)")
+            frontiers[form] = info.get("frontier")
 
             entries.reverse()  # du plus ancien au plus récent
             run_keys: set[str] = set()
@@ -1688,8 +1758,10 @@ def main() -> None:
                         seen.add(key)
                         seen_list.append(key)
                         attempts.pop(key, None)
+                        pending_form.pop(key, None)
                     else:
                         attempts[key] = n
+                        pending_form[key] = form
                         print(
                             f"Échec ({n}/{MAX_ATTEMPTS}), nouvelle tentative au "
                             f"prochain run: {e['filing_url']} ({form}): {exc!r}"
@@ -1699,6 +1771,7 @@ def main() -> None:
                 seen.add(key)
                 seen_list.append(key)
                 attempts.pop(key, None)
+                pending_form.pop(key, None)
 
             initialized.add(form)
             save_all()
@@ -1707,6 +1780,7 @@ def main() -> None:
 
     if enabled and feed_errors == len(enabled):
         raise RuntimeError("Tous les flux SEC ont échoué")
+
 
 
 if __name__ == "__main__":
