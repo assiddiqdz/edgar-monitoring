@@ -779,5 +779,39 @@ class PEDRegressionTests(BaseTest):
         self.assertNotIn("Moyen", msg)
 
 
+class PEDSaleTests(BaseTest):
+    """Même XML PED, transformé en vente de 2 000 actions sur le compte Roth."""
+    FIXTURE = Path(__file__).resolve().parent / "fixtures" / "section16_ped.xml"
+
+    def setUp(self):
+        super().setUp()
+        xml = self.FIXTURE.read_text(encoding="utf-8")
+        for old, new in [
+            ("<transactionCode>P</transactionCode>", "<transactionCode>S</transactionCode>"),
+            ("<value>A</value>", "<value>D</value>"),
+            ("<value>4000</value>", "<value>2000</value>"),
+        ]:
+            assert xml.count(old) == 1, old
+            xml = xml.replace(old, new)
+        self.xml = xml
+        self.ctx = m.Ctx()
+
+    def test_sale_position_uses_total(self):
+        _, buys, sells = m.parse_form4_xml(self.xml, 10000, 1000)
+        self.assertEqual(buys, [])
+        s = sells[0]
+        self.assertEqual(s["total_before"], 60695)  # 58 695 + 2 000 vendus
+        self.assertAlmostEqual(s["total_pct"], 2000 / 60695 * 100, places=3)
+
+    def test_sale_alert_shows_total_and_account_share(self):
+        _, _, sells = m.parse_form4_xml(self.xml, 10000, 1000)
+        m.send_sell_alert(self.ctx, sells[0], "0001141197", "Biopharma / Santé", "2834", "x",
+                          "http://x/section16.xml", "f")
+        msg = self.sent[0]
+        self.assertIn("3.3 % du total", msg)
+        self.assertIn("50 % vendus", msg)
+        self.assertIn("indirecte (Held in a Roth IRA", msg)
+
+
 if __name__ == "__main__":
     unittest.main()
