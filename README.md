@@ -275,7 +275,7 @@ A filing that still fails after 4 attempts is written to `.state/dead_letter.jso
 - Lines are grouped by date, transaction code, direct/indirect holding and nature of ownership (for example "By Trust"). Each group has its own position, so two indirect accounts on the same day are never merged.
 - The position change is measured against the insider's **total holdings**: one value per holding (direct, or each indirect account) taken from the transaction table and the holdings table of the Form 4. The alert shows both the change in total holdings and the change in the account concerned, for example `+3.4 % du total ; +100 % de cette détention`.
 - If the holdings table is missing, or the filing is joint, the total is marked as not determinable and no position points are given.
-- Sales alerts still express the sold part relative to the account concerned, not the total.
+- Sales use the same logic: the sold part is shown relative to the total holdings and to the account concerned.
 - A filing whose XML or required fields are missing is retried, never recorded as "no signal".
 
 ## Tests in production
