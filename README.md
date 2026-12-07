@@ -36,7 +36,7 @@ To add a sector, add an entry to the `SECTORS` table at the top of `monitor_form
 
 Core details depend on the alert type:
 
-- **Insider Buy**: company and ticker, sector, insider name and role, amount, shares and price, transaction date, link to the Form 4.
+- **Insider Buy**: company and ticker, sector, insider name and role, amount, shares and price, transaction date, link to the Form 4. Several lines of the same Form 4 (same date, same type of holding) are **added up** before comparing to the threshold, so a purchase split into small lots is detected. Joint filings list all reporting owners.
 - **Clustered buys**: the list of insiders involved (up to 10), the amount each bought, and the total. Sent in addition to the regular Insider Buy alert.
 - **Insider Sell**: same fields as a buy, plus the share of the insider's holdings that was sold and whether the Form 4 indicates a **Rule 10b5-1 plan** (a sale scheduled in advance, which is a weaker signal).
 - **Form 144**: seller, relationship to the issuer, estimated value, planned sale date. It is a notice: the sale has not happened yet.
@@ -76,7 +76,11 @@ Total of 6 or more: **strong**. 3 to 5: **medium**. 2 or less: **weak**. The cri
 
 ### How the clustered-buy detection works
 
-Each alertable purchase is stored in `.state/buys_history.json` (kept for 30 days). When an insider who is not yet in the recent history buys a company that already has a purchase within `CLUSTER_DAYS`, a clustered-buy alert is sent. The same purchase is never counted twice.
+Purchases are stored in `.state/buys_history.json` (kept for 30 days) with their **transaction date** and, separately, the SEC filing date. When an insider who is not yet in the recent history buys a company that already has a purchase within `CLUSTER_DAYS` (measured on transaction dates), a clustered-buy alert is sent.
+
+- Several transactions by the same insider count as **one insider**, never as several.
+- Smaller purchases (at least `CLUSTER_MIN_USD`, default $5,000) count toward a cluster even when they are below the alert threshold. They never trigger an alert on their own, and a cluster alert needs at least one purchase above the sector's alert threshold.
+- The alert shows the number of insiders, the number of purchases and the total amount.
 
 ## AI analysis
 
@@ -98,6 +102,10 @@ The model lists are defined at the top of `monitor_form4.py` (`GROQ_MODELS`, `GE
 ```
 .
 ├── monitor_form4.py                  # Main script
+├── tests/
+│   └── test_monitor_form4.py         # Unit tests
+├── signals/
+│   └── journal.csv                   # Created at the first alert
 └── .github/workflows/
     └── insider-monitor.yml           # GitHub Actions workflow
 ```
@@ -150,6 +158,7 @@ Optional settings (defaults shown). Only add the ones you want to change:
 | `IGNORE_10B5_1_SELLS` | `false` | Set to `true` to skip sales flagged as Rule 10b5-1 plans |
 | `CLUSTER_DAYS` | `7` | Window used to detect clustered buys |
 | `CLUSTER_MIN_INSIDERS` | `2` | Number of distinct insiders needed for a clustered-buy alert |
+| `CLUSTER_MIN_USD` | `5000` | Smallest purchase that still counts toward a cluster (it does not trigger an alert by itself) |
 | `WATCH_8K_ITEMS` | `5.02,4.02,3.01,4.01` | 8-K items that trigger an alert. Item `5.02` is noisy: remove it to cut alerts |
 | `ENABLED_FEEDS` | `4,8-K,144,NT 10-K,NT 10-Q` | Feeds to monitor. Remove one to disable that alert type |
 
@@ -191,8 +200,9 @@ State files are stored in `.state/` and restored between runs with `actions/cach
 | --- | --- |
 | `seen_accessions.json` | Filings already processed (most recent 10,000) |
 | `cik_sic_cache.json` | SIC code and ticker lookup cache |
-| `buys_history.json` | Recent purchases, used for clustered-buy detection |
-| `meta.json` | Feeds already initialized |
+| `buys_history.json` | Recent purchases (transaction and filing dates), used for clustered-buy detection |
+| `sent_alerts.json` | Identifiers of alerts already sent, so a retry never sends a duplicate |
+| `meta.json` | Feeds already initialized and retry counters |
 
 The first time a feed is seen (for example after an update that adds a new alert type), its existing entries are marked as seen **without sending alerts**, so you do not get a burst of old filings.
 
@@ -206,6 +216,48 @@ concurrency:
 
 If one SEC feed is unavailable, the others keep working. The workflow only fails if all feeds fail.
 
+## Reliability
+
+- **No filing is lost on a temporary error.** A filing is marked as processed only after it has been handled successfully. If the SEC, Telegram or an XML download fails, it is retried on the next runs (up to 4 attempts, then abandoned with a log line).
+- **Retries never duplicate alerts.** Every alert has a stable identifier stored in `sent_alerts.json`, and it is only recorded once Telegram accepted the message.
+- **Pagination.** Each run reads up to 5 pages of 100 entries per feed, stopping as soon as it reaches filings it has already seen, so a burst of filings does not push older ones out of reach. Filings are processed from oldest to newest. A log line warns if the pages read never reached known filings.
+- **State is saved after each feed**, and also if the run is interrupted by an unexpected error.
+
+## Signals journal
+
+Every alert that is sent is also appended to `signals/journal.csv`: detection time, alert type, ticker, company, sector, insider, role, transaction date, SEC filing date, amount, shares, price, signal level and points, reasons, link, and the scoring version (`score_version`). It is the raw material for a future backtest: it records what the system flagged and when, so results can be measured later instead of judged on memory.
+
+The file is written during the run. To keep it, add `contents: write` permission and a commit step to the workflow:
+
+```yaml
+permissions:
+  contents: write
+```
+
+```yaml
+      - name: Commit signals journal
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add signals/journal.csv 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "Update signals journal"
+            git pull --rebase
+            git push
+          fi
+```
+
+Place this step after the "Run Form 4 monitor" step. Commits made with the default `GITHUB_TOKEN` do not trigger new workflow runs.
+
+## Tests
+
+Unit tests run without any network access and cover parsing (aggregation of lines, joint filings, thresholds), clustered-buy detection, retries without duplicates, pagination, sector thresholds and the journal:
+
+```
+python -m unittest discover -s tests -v
+```
+
 ## Telegram limits
 
 Telegram rejects messages longer than 4,096 characters. Alerts are typically well below that, but as a safeguard the clustered-buy list is capped at 10 insiders, and a message that is still too long is sent as plain text and truncated instead of failing. If Telegram answers with a rate limit (`429`), the script waits and retries once.
@@ -218,7 +270,8 @@ To test without waiting for a real signal, temporarily lower `MIN_BUY_USD` (for 
 
 - Purchases and sales only cover **open-market transactions** (codes `P` and `S`) on non-derivative securities (shares). Grants, option exercises, tax withholdings and gifts are ignored.
 - Insider sales are a weak signal: many are scheduled in advance (Rule 10b5-1) or motivated by taxes and diversification.
-- The signal strength is a simple rule-based indicator. It does not take the stock price, market capitalization or upcoming earnings into account.
+- The signal strength is a simple rule-based indicator. It does not take the stock price, market capitalization or upcoming earnings into account, and its predictive value has **not** been backtested yet.
+- A Form 4 lists one holding per line: direct and indirect holdings of the same insider on the same day are reported as separate purchases.
 - Sector filtering relies on the issuer's SIC code from the SEC submissions API. A company is matched to the first enabled sector that contains its code.
 - The script respects the SEC fair-access guidelines by spacing out its requests.
 - Free-tier AI quotas apply per project or organization, not per key, and can change without notice.
