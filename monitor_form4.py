@@ -226,6 +226,8 @@ ANALYSIS_PROMPT = (
     "est le cours de marché au moment de l'alerte. Ne les confonds jamais.\n"
     "5) « role » est un fait calculé : reprends-le sans le réinterpréter.\n"
     "6) Quand « antecedents » existe, cite au moins un fait daté ou chiffré de cette liste.\n"
+    "6 bis) Ne dis « première opération » que si le JSON le dit. Rappelle que l'historique "
+    "ne couvre que la période du suivi.\n"
     "7) « actualites_7_jours » sont des titres de presse. Tu peux en citer un (date et "
     "sujet). Tu ne peux pas affirmer qu'un titre explique le mouvement du cours, sauf si le "
     "titre le dit explicitement. Si la liste est vide, écris « aucune actualité récente "
@@ -379,7 +381,10 @@ def insider_context(ctx, cik: str, owner_norm: str, ts, exclude_sig: str) -> lis
             f"{last['date']}, {days} jours avant."
         )
     else:
-        lines.append("Première opération de cet initié sur cette société dans l'historique du suivi.")
+        lines.append(
+            "Aucune opération antérieure de cet initié sur cette société dans l'historique du suivi ; "
+            "l'historique SEC complet n'est pas vérifié."
+        )
 
     all_ts = [e["ts"] for e in ctx.events if e.get("ts") is not None]
     if all_ts and now_ts - min(all_ts) < EVENT_KEEP_DAYS * 86400:
@@ -571,14 +576,19 @@ def holding_text(holding: str, nature: str) -> str:
 
 def position_text(b: dict) -> str:
     """Variation affichée : part du total (si connue) et part de la détention concernée."""
+    if b.get("position_warning"):
+        return f"position non vérifiée ({b['position_warning']})"
     out = []
     if "total_pct" in b:
+        label = "position directe" if b.get("holding") == "D" else "total"
         if b["total_pct"] is not None:
-            tb = b["total_before"]
-            out.append(
-                f"{b['total_pct']:+.1f} % du total "
-                f"({tb:,.0f} → {tb + b['shares']:,.0f} actions)"
-            )
+            txt = f"{b['total_pct']:+.1f} % brut ({label} avant l'achat : {b['total_before']:,.0f} actions)"
+            if b.get("total_net_pct") is not None:
+                txt += (f" ; {b['total_net_pct']:+.1f} % net "
+                        f"({b['total_initial']:,.0f} → {b['total_after']:,.0f} actions)")
+            if b.get("indirect_total"):
+                txt += f" ; détention indirecte à part : {b['indirect_total']:,.0f} actions"
+            out.append(txt)
         else:
             out.append("% du total non déterminable")
     after = b.get("owned_after")
@@ -1272,6 +1282,9 @@ def parse_form4_xml(
     # prise après transaction. Le tableau des détentions donne les lignes sans transaction.
     buckets: dict[tuple[str, str], float] = {}
     tx_keys: set = set()
+    chain_prev: dict = {}  # dernier solde connu par détention
+    chain_ok = True
+    net_by_hold: dict = {}  # variation nette par type de détention (D = directe, I = indirecte)
     net_change = 0.0
     ex_shares = 0.0  # actions acquises par exercice d'options (code M) dans ce dépôt
     ex_by_date: dict[str, float] = {}  # même total, par date de transaction
@@ -1287,28 +1300,45 @@ def parse_form4_xml(
             ex_by_date[d_tx] = ex_by_date.get(d_tx, 0.0) + sh
             ex_price = _num(tx.findtext(".//transactionAmounts/transactionPricePerShare/value")) or ex_price
         after = _num(tx.findtext(".//postTransactionAmounts/sharesOwnedFollowingTransaction/value"))
+        signed = sh if ad == "A" else (-sh if ad == "D" else 0.0)
+        bk = _bucket_key(tx)
+        net_by_hold[bk[0]] = net_by_hold.get(bk[0], 0.0) + signed
         if after is not None:
-            buckets[_bucket_key(tx)] = after
-            tx_keys.add(_bucket_key(tx))
+            # Chaque ligne doit partir du solde précédent : sinon le formulaire est incohérent
+            if bk in chain_prev and abs(chain_prev[bk] + signed - after) > 0.5:
+                chain_ok = False
+            chain_prev[bk] = after
+            buckets[bk] = after
+            tx_keys.add(bk)
     holding_rows = root.findall(".//nonDerivativeHolding")
-    extra_holdings = 0.0
+    extra_by_hold: dict = {}
     for h in holding_rows:
         after = _num(h.findtext(".//postTransactionAmounts/sharesOwnedFollowingTransaction/value"))
         key = _bucket_key(h)
         # Plusieurs lignes de détention d'un même libellé s'additionnent ; un compte déjà
         # présent dans les transactions n'est pas compté deux fois.
         if after is not None and key not in tx_keys:
-            extra_holdings += after
+            extra_by_hold[key[0]] = extra_by_hold.get(key[0], 0.0) + after
     # Pas de position totale fiable pour une déclaration conjointe ou sans tableau des détentions
     # Plusieurs classes de titres (Common / Preferred...) : on ne mélange jamais leurs quantités
     titles_seen = {(el.findtext("value") or "").strip() for el in root.findall(".//securityTitle")}
     # Sans tableau des détentions, les lignes de transaction donnent toutes les détentions
     # d'une même classe (un Form 4 doit les déclarer toutes).
-    total_known = bool(buckets) and not joint and len(titles_seen) <= 1
-    total_after = (sum(buckets.values()) + extra_holdings) if total_known else None
-    total_before = (total_after - net_change) if total_known else None
-    if total_before is not None and total_before <= 0:
-        total_before = None
+    total_known = bool(buckets) and not joint and len(titles_seen) <= 1 and chain_ok
+    # Directe et indirecte ne sont jamais additionnées pour une même variation
+    direct_after = sum(v for (hd, _n), v in buckets.items() if hd == "D") + extra_by_hold.get("D", 0.0)
+    direct_initial = direct_after - net_by_hold.get("D", 0.0)
+    all_after = sum(buckets.values()) + sum(extra_by_hold.values())
+    all_before = all_after - net_change
+    indirect_total = sum(v for (hd, _n), v in buckets.items() if hd == "I") + extra_by_hold.get("I", 0.0)
+
+    def denom(hold: str, first_before) -> float | None:
+        """Base du pourcentage brut : position juste avant la première ligne du groupe (directe),
+        ou total de la classe pour les détentions indirectes."""
+        if not total_known:
+            return None
+        d = first_before if hold == "D" else all_before
+        return d if d and d > 0 else None
 
     groups: dict[tuple[str, str, str], dict] = {}
     for tx in root.findall(".//nonDerivativeTransaction"):
@@ -1349,11 +1379,13 @@ def parse_form4_xml(
 
         g = groups.setdefault(
             (tx_code, tx_date, holding, nature, title),
-            {"shares": 0.0, "total": 0.0, "owned_after": None, "lines": 0},
+            {"shares": 0.0, "total": 0.0, "owned_after": None, "lines": 0, "first_before": None},
         )
         g["shares"] += shares
         g["total"] += shares * price
         g["lines"] += 1
+        if g["first_before"] is None and owned_after is not None:
+            g["first_before"] = owned_after - (shares if tx_code == "P" else -shares)
         if owned_after is not None:
             g["owned_after"] = owned_after  # position après la dernière ligne
 
@@ -1383,9 +1415,21 @@ def parse_form4_xml(
             "sell_type": sell_type_for(tx_code, ex_by_date.get(tx_date, 0.0), g["shares"]),
             "exercised_price": ex_price,
             "total_known": total_known,
-            "total_before": total_before,
-            "total_after": total_after,
-            "total_pct": (g["shares"] / total_before * 100) if total_before else None,
+            "position_warning": "" if chain_ok else "incohérence entre les lignes du formulaire",
+            "total_before": denom(holding, g["first_before"]),
+            "total_after": (direct_after if holding == "D" else all_after) if total_known else None,
+            "total_initial": (direct_initial if holding == "D" else all_before) if total_known else None,
+            "total_pct": (
+                g["shares"] / denom(holding, g["first_before"]) * 100
+                if denom(holding, g["first_before"]) else None
+            ),
+            "total_net_pct": (
+                (direct_after - direct_initial) / direct_initial * 100
+                if holding == "D" and total_known and direct_initial > 0 else
+                (all_after - all_before) / all_before * 100
+                if holding != "D" and total_known and all_before > 0 else None
+            ),
+            "indirect_total": indirect_total if (holding == "D" and total_known) else None,
         }
         if tx_code == "P" and g["total"] >= min_buy_usd:
             buys.append(item)
@@ -1547,7 +1591,7 @@ def process_buy(
     if alertable and not ctx.was_sent(buy_id):
         if "total_pct" in b:  # parseur récent : total si connu, sinon par compte
             pos_pct, pos_label = b["total_pct"], "du total"
-            if pos_pct is None and b.get("owned_after") is not None:
+            if pos_pct is None and b.get("owned_after") is not None and not b.get("position_warning"):
                 before_acct = b["owned_after"] - b["shares"]
                 if before_acct >= 1:
                     pos_pct = b["shares"] / before_acct * 100
