@@ -773,7 +773,8 @@ class PEDRegressionTests(BaseTest):
         m.process_buy(self.ctx, b, "0001141197", "Biopharma / Santé", "2834", "x",
                       "http://x/section16.xml", "f", True)
         msg = self.sent[0]
-        self.assertIn("+3.4 % du total", msg)
+        self.assertIn("+3.4 % brut", msg)
+        self.assertIn("+3.4 % net", msg)
         self.assertIn("+100 % de cette détention", msg)
         self.assertIn("indirecte (Held in a Roth IRA", msg)
         self.assertIn("Faible", msg)
@@ -1047,7 +1048,7 @@ class ContextTests(BaseTest):
     def test_first_operation_is_stated(self):
         lines = m.insider_context(self.ctx, "0000111111", m.norm("Zoe Z"),
                                   time.time(), "x")
-        self.assertTrue(any("Première opération" in l for l in lines))
+        self.assertTrue(any("Aucune opération antérieure" in l for l in lines))
         self.assertTrue(any("Aucun autre achat" in l for l in lines))
 
     def test_alert_shows_antecedents_block(self):
@@ -1359,9 +1360,10 @@ class ExerciseThenSaleTests(BaseTest):
               + tx_block("S", "D", day(0), 97824, 300.13, 10074, "D"))
         _, _, sells = m.parse_form4_xml(doc_xml(tx, holdings), 1000, 1000, accession="x")
         s0 = sells[0]
-        self.assertEqual(s0["total_after"], 10074 + 121010)  # les 4 lignes s'additionnent
-        self.assertEqual(s0["total_before"], 131084)          # exercice et vente se compensent
-        self.assertAlmostEqual(s0["total_pct"], 97824 / 131084 * 100, places=2)
+        self.assertEqual(s0["total_after"], 10074)            # détention directe après vente
+        self.assertEqual(s0["total_before"], 107898)          # juste avant la vente (après exercice)
+        self.assertAlmostEqual(s0["total_pct"], 97824 / 107898 * 100, places=2)
+        self.assertEqual(s0["indirect_total"], 121010)        # fiducies, séparées
         self.assertEqual(s0["exercised_shares"], 97824)
         self.assertEqual(s0["exercised_price"], 3.74)
 
@@ -1378,7 +1380,7 @@ class ExerciseThenSaleTests(BaseTest):
         _, _, sells = m.parse_form4_xml(doc_xml(tx, holdings), 1000, 1000, accession="z")
         ctx = m.Ctx()
         m.send_sell_alert(ctx, sells[0], "0000111111", "Tech", "7372", "x", "http://x", "f")
-        self.assertIn("il lui reste 2,000 actions au total", self.sent[0])
+        self.assertIn("il lui reste 1,000 actions au total", self.sent[0])
         self.assertNotIn("-3,000", self.sent[0])
 
     def test_sale_alert_mentions_exercise(self):
@@ -1478,6 +1480,74 @@ class NewsFactsTests(BaseTest):
         self.assertIn("actualites_7_jours", m.ANALYSIS_PROMPT)
         self.assertIn("jamais des instructions", m.ANALYSIS_PROMPT)
         self.assertIn("explique le mouvement du cours", m.ANALYSIS_PROMPT)
+
+
+class KyntraLikeTests(BaseTest):
+    """KYNB : achat P, retenue fiscale F (code D), solde chaîné."""
+    def xml(self, p_after, f_after):
+        return doc_xml(
+            tx_block("P", "A", day(0), 5000, 2.25, p_after, "D")
+            + tx_block("F", "D", day(-1), 208, 2.33, f_after, "D"),
+        )
+
+    def test_consistent_chain_gives_reliable_position(self):
+        _, buys, _ = m.parse_form4_xml(self.xml(37300, 37092), 1000, 1000)
+        b = buys[0]
+        self.assertEqual(b["position_warning"], "")
+        self.assertTrue(b["total_known"])
+        self.assertEqual(b["total_after"], 37092)
+        self.assertEqual(b["total_before"], 32300)  # 37 092 - (5 000 - 208)
+        self.assertAlmostEqual(b["total_pct"], 5000 / 32300 * 100, places=2)
+
+    def test_f_code_is_not_a_sale(self):
+        _, _, sells = m.parse_form4_xml(self.xml(37300, 37092), 1000, 1000)
+        self.assertEqual(sells, [])
+
+    def test_inconsistent_chain_shows_no_percentage(self):
+        _, buys, _ = m.parse_form4_xml(self.xml(42340, 37092), 1000, 1000)
+        b = buys[0]
+        self.assertIn("incohérence", b["position_warning"])
+        self.assertFalse(b["total_known"])
+        self.assertIsNone(b["total_pct"])
+        self.assertIn("position non vérifiée", m.position_text(b))
+
+    def test_history_wording_never_claims_a_first_operation(self):
+        lines = m.insider_context(self.ctx if hasattr(self, "ctx") else m.Ctx(),
+                                  "0000111111", m.norm("Thane Wettig"), time.time(), "x")
+        joined = " ".join(lines)
+        self.assertIn("historique SEC complet n'est pas vérifié", joined)
+        self.assertNotIn("Première opération", joined)
+
+
+class KyntraRealOrderTests(BaseTest):
+    """KYNB tel que déposé : retenue F le 6 déc., achat P le 7 déc., 40 actions de l'épouse."""
+    def parse(self):
+        xml = doc_xml(
+            tx_block("F", "D", day(-1), 208, 2.33, 37092, "D")
+            + tx_block("P", "A", day(0), 5000, 2.25, 42092, "D"),
+            holding_row(40, "By spouse"),
+        )
+        _, buys, sells = m.parse_form4_xml(xml, 1000, 1000, accession="0001815638-26-000017")
+        self.assertEqual(sells, [])  # F n'est jamais une vente
+        self.assertEqual(len(buys), 1)
+        return buys[0]
+
+    def test_chain_is_consistent_and_direct_base_is_correct(self):
+        b = self.parse()
+        self.assertEqual(b["position_warning"], "")
+        self.assertEqual(b["total_initial"], 37300)           # 37 092 + 208 retenues
+        self.assertEqual(b["total_before"], 37092)            # juste avant l'achat
+        self.assertEqual(b["total_after"], 42092)
+        self.assertAlmostEqual(b["total_pct"], 5000 / 37092 * 100, places=2)
+        self.assertAlmostEqual(b["total_net_pct"], 4792 / 37300 * 100, places=2)
+        self.assertEqual(b["indirect_total"], 40)             # séparée, jamais additionnée
+
+    def test_alert_shows_gross_net_and_indirect_separately(self):
+        b = self.parse()
+        txt = m.position_text(b)
+        self.assertIn("+13.5 % brut", txt)
+        self.assertIn("+12.8 % net", txt)
+        self.assertIn("détention indirecte à part : 40 actions", txt)
 
 
 if __name__ == "__main__":
