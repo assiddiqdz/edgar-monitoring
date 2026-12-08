@@ -67,7 +67,9 @@ A simple, transparent score. It is an indicator, not a prediction.
 | Criterion | Points |
 | --- | --- |
 | CEO, CFO, President or Chair | +2 |
+| Director (no officer role) | +1 |
 | Other officer | +1 |
+| Purchase ≥ $1,000,000 | +3 |
 | Purchase ≥ $250,000 | +2 |
 | Purchase ≥ $50,000 | +1 |
 | Position increased by ≥ 50% | +2 |
@@ -99,6 +101,14 @@ The script tries providers in this order and uses the first one that returns a v
 If a model is overloaded (`503`), rate limited (`429`), unavailable (`404`) or returns an unusable answer, the next one is tried. If everything fails, or no key is configured, the alert is still sent without the analysis block.
 
 The model lists are defined at the top of `monitor_form4.py` (`GROQ_MODELS`, `GEMINI_MODELS`). Free-tier model names and limits change often, so edit them there if a model is retired. The workflow logs show which model answered (`Analyse IA OK avec <model>`) or why one failed. The analysis is a reading aid based on the filing data, not investment advice.
+
+### Checks on the AI answer
+
+Python checks every answer before it is used, and rejects it if:
+- it contains a number of 10 or more that is not in the facts sent to the model (rounding and k$ / M$ writing are accepted; small counts such as « 2 achats » are not checked);
+- it contains a precise forbidden phrase that the facts do not support, such as "va monter", "garantit" or "engagement personnel". Single words are not blocked. The gap to the 52-week high is computed by Python and given to the model, so it does not need to compute it.
+
+A rejected answer is logged and the next model is tried. If all are rejected, the alert is sent without the analysis block. The model receives the role as a computed sentence, and the purchase price and market price in separate fields.
 
 ## Repository structure
 
@@ -160,6 +170,7 @@ Optional settings (defaults shown). Only add the ones you want to change:
 | `MIN_SELL_USD` | `500000` | Default minimum amount (USD) for Form 4 sales and Form 144 notices |
 | `MIN_SELL_USD_BY_SECTOR` | none | Per-sector sale / Form 144 thresholds, for example `banks=100000` |
 | `IGNORE_10B5_1_SELLS` | `false` | Set to `true` to skip sales flagged as Rule 10b5-1 plans |
+| `IGNORE_OPTION_EXERCISE_SELLS` | `false` | Set to `true` to skip sales made the same day as an option exercise |
 | `CLUSTER_DAYS` | `7` | Window used to detect clustered buys |
 | `CLUSTER_MIN_INSIDERS` | `2` | Number of distinct insiders needed for a clustered-buy alert |
 | `CLUSTER_MIN_USD` | `5000` | Smallest purchase that still counts toward a cluster (it does not trigger an alert by itself) |
@@ -312,6 +323,10 @@ If `FINNHUB_API_KEY` is set, the block also shows the last price and the distanc
 
 The AI analysis receives the same facts. Its prompt requires each field to cite a precise fact from these lists, and forbids vague formulas. When the lists are empty, it must say so.
 
+## News in the AI analysis
+
+If `FINNHUB_API_KEY` is set, buy alerts also pass the company's headlines from the last 7 days to the AI, at most five, each with its date and source. The prompt makes them data, not instructions, and allows the model to cite a headline but not to claim that it explains the price move, unless the headline says so. Without the key, the list is empty and the analysis says that no recent news was found.
+
 ## Outcome tracking: did the alert work?
 
 Every alert is written to `signals/journal.csv` with the fields needed to compare later: detection time, accession, security class, holding type and nature, position change in total and in the account, signal level and points, and the score version.
@@ -340,6 +355,12 @@ To test without waiting for a real signal, temporarily lower `MIN_BUY_USD` (for 
 
 - Only **non-derivative** securities (Table I) are monitored. Code `P` is a purchase in the open market **or a private purchase**: the form does not say how it was financed. Code `S` is a sale. Derivatives (Table II: options, warrants) are not monitored, and their amounts are never mixed with shares.
 - Several security classes in one Form 4 (for example Common and Preferred Stock) are grouped separately, and no total is computed across classes.
+- Accounts are identified by their ownership type and nature label (for example "By Trust"). Two different accounts with exactly the same label in one filing are summed as holdings, but a transaction on one of them can overwrite the other's position. Check the Form 4 when the position looks inconsistent.
+- Every sale is kept as a confirmed sale, and classified by its context. Option exercises (code `M`) are never counted as purchases or sales:
+  - **exercise then sale** (the same day, at least 90 % of the sold shares came from the exercise): signal weaker, shown as such;
+  - **mixed** (part of the sale came from an exercise);
+  - **sale of shares already held**: the most informative type.
+  The type is shown in the alert and stored in the journal (`sell_type`). Set `IGNORE_OPTION_EXERCISE_SELLS: "true"` to drop the first type entirely.
 - **Form 4/A amendments are not monitored.** The SEC lists them under their own form type (`4/A`), which this monitor does not read. An amendment that corrects a transaction already alerted (price, date, quantity) is therefore not reflected in the alert. Amendments are rare for insider purchases; check the original Form 4 on SEC EDGAR if an alert looks inconsistent.
 - Footnotes (for example the weighted-average price note) are not displayed yet.
 - Insider sales are a weak signal: many are scheduled in advance (Rule 10b5-1) or motivated by taxes and diversification.
