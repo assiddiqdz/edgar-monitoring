@@ -290,6 +290,8 @@ The production workflow runs the unit tests before every scan. If a test fails, 
 - **Corrupt state:** if a state file cannot be read, a copy is kept as `<file>.corrupt` and the run stops with an error. The state is never reset silently. Writes are atomic (temporary file, then replace).
 - **SEC requests:** 429 and 5xx responses, and network errors, are retried with exponential backoff and `Retry-After`.
 - **Missing data:** a filing with a missing XML, CIK, accession, `items` field or value is retried, never recorded as "no signal".
+- **Wrong form in a feed:** an entry whose form is not the feed's form (for example a 497K listed in the Form 4 feed) is skipped and logged, never sent to a handler.
+- **Rendered Form 4 pages:** if an index page only links to the rendered version (`xslF345X…/`), the raw XML at the same location is used.
 
 ## Telegram limits
 
