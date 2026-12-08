@@ -128,6 +128,7 @@ In your repository: **Settings → Secrets and variables → Actions → New rep
 | `SEC_USER_AGENT` | Yes | Identifies you to the SEC, format: `ProjectName your@email.com` |
 | `GROQ_API_KEY` | No | AI analysis via Groq. Free key from [console.groq.com](https://console.groq.com/keys) |
 | `GEMINI_API_KEY` | No | Fallback for the AI analysis. Free key from [Google AI Studio](https://aistudio.google.com) |
+| `FINNHUB_API_KEY` | No | Share price and 52-week high in the alerts. Free key from [finnhub.io](https://finnhub.io) |
 
 The SEC requires a descriptive `User-Agent` with a contact email. The script refuses to run without one. Never commit API keys or tokens to the repository: store them only as secrets.
 
@@ -292,6 +293,21 @@ The production workflow runs the unit tests before every scan. If a test fails, 
 - **Missing data:** a filing with a missing XML, CIK, accession, `items` field or value is retried, never recorded as "no signal".
 - **Wrong form in a feed:** an entry whose form is not the feed's form (for example a 497K listed in the Form 4 feed) is skipped and logged, never sent to a handler.
 - **Rendered Form 4 pages:** if an index page only links to the rendered version (`xslF345X…/`), the raw XML at the same location is used.
+
+## Context: insider history and price
+
+Every buy and sale the monitor sees is kept for 365 days in `.state/events.json`, which is used only for context, never for cluster detection.
+
+Each buy and sell alert then shows an **Antécédents** block with facts only:
+
+- other insiders who bought the same company in the last 30 days, with names, amounts and dates;
+- sales of the same company in the last 30 days;
+- the date and number of days since the same insider's previous operation in that company, or a statement that it is the first one;
+- the start date of the history: until the monitor has run for a while, comparisons only cover that period.
+
+If `FINNHUB_API_KEY` is set, the block also shows the last price and the distance from the 52-week high. Without the key, or if the call fails, the alert is sent without this line. The price is a free-tier quote and may be delayed.
+
+The AI analysis receives the same facts. Its prompt requires each field to cite a precise fact from these lists, and forbids vague formulas. When the lists are empty, it must say so.
 
 ## Telegram limits
 
