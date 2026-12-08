@@ -46,7 +46,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-          ENABLED_SECTORS: "tech,biopharma,banks,energy"
+          ENABLED_SECTORS: "tech,biopharma,energy" # banks
           ENABLED_FEEDS: "4,8-K,NT 10-K,NT 10-Q"
           MIN_BUY_USD: "10000"
           MIN_SELL_USD: "500000"
