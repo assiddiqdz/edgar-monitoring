@@ -97,6 +97,7 @@ class BaseTest(unittest.TestCase):
             mock.patch.object(m, "send_telegram_alert",
                               side_effect=lambda t, c, msg: self.sent.append(msg)),
             mock.patch.object(m, "analyze_buy", return_value=None),
+            mock.patch.object(m, "fetch_daily_bars", return_value=[]),
         ]
         for p in patches:
             p.start()
@@ -1115,6 +1116,122 @@ class PromptTests(unittest.TestCase):
     def test_prompt_forbids_vague_claims(self):
         self.assertIn("formules vagues", m.ANALYSIS_PROMPT)
         self.assertIn("antecedents", m.ANALYSIS_PROMPT)
+
+
+class EarningsItemTests(BaseTest):
+    def test_earnings_8k_is_watched_by_default(self):
+        os.environ.pop("WATCH_8K_ITEMS", None)
+        ctx = m.Ctx()
+        for item in ("2.02", "1.01", "2.01"):
+            self.assertIn(item, ctx.watch_items)
+
+    def test_earnings_8k_sends_an_alert(self):
+        ctx = m.Ctx()
+        data = {"sic": "7372", "sicDescription": "Software", "name": "SailPoint", "tickers": ["SAIL"],
+                "filings": {"recent": {"accessionNumber": ["0001104659-26-000001"],
+                                       "items": ["2.02,9.01"], "filingDate": ["2026-12-08"]}}}
+        e = {"id": "urn:tag:sec.gov,2008:accession-number=0001104659-26-000001",
+             "title": "8-K - SailPoint (0000012345) (Filer)",
+             "filing_url": "http://x/0001104659-26-000001-index.htm", "key": "k"}
+        with mock.patch.object(m, "fetch_submissions", return_value=data):
+            m.handle_8k(ctx, e)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("2.02", self.sent[0])
+        self.assertIn("Résultats financiers publiés", self.sent[0])
+
+
+def synthetic_bars(n, start=100.0, step=0.0, first="2026-09-01"):
+    base = datetime.strptime(first, "%Y-%m-%d")
+    out = []
+    price = start
+    d = base
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append((d.strftime("%Y-%m-%d"), round(price, 4)))
+            price *= (1 + step)
+        d += timedelta(days=1)
+    return out
+
+
+class OutcomeTests(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self._cwd = os.getcwd()
+        self._tmp = tempfile.TemporaryDirectory()
+        os.chdir(self._tmp.name)
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self):
+        os.chdir(self._cwd)
+        self._tmp.cleanup()
+
+    def test_outcome_is_excess_over_spy(self):
+        tick = synthetic_bars(80, start=100, step=0.01)      # +1 % par jour
+        spy = synthetic_bars(80, start=100, step=0.0)        # plat
+        alert_date = tick[10][0]
+        ctx = m.Ctx()
+        ctx.pending_outcomes = [{"alert_id": "a1", "alert_type": "buy", "ticker": "TST",
+                                 "alert_date": alert_date, "signal": "Moyen",
+                                 "signal_points": 4, "score_version": "v5", "done": {}}]
+        series = {"TST": tick, "SPY": spy}
+        with mock.patch.object(m, "fetch_daily_bars", side_effect=lambda sym: series[sym]):
+            m.update_outcomes(ctx, tick[70][0])
+        with open(m.OUTCOMES_FILE, encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        row5 = next(r for r in rows if r["horizon_days"] == "5")
+        self.assertAlmostEqual(float(row5["ret_pct"]), (tick[15][1] / tick[10][1] - 1) * 100, places=1)
+        self.assertAlmostEqual(float(row5["spy_ret_pct"]), 0.0, places=2)
+        self.assertGreater(float(row5["excess_pct"]), 4.0)
+
+    def test_stays_pending_until_all_horizons_are_known(self):
+        tick = synthetic_bars(12)
+        spy = synthetic_bars(12)
+        ctx = m.Ctx()
+        ctx.pending_outcomes = [{"alert_id": "a2", "alert_type": "buy", "ticker": "TST",
+                                 "alert_date": tick[2][0], "signal": "", "signal_points": "",
+                                 "score_version": "v5", "done": {}}]
+        series = {"TST": tick, "SPY": spy}
+        with mock.patch.object(m, "fetch_daily_bars", side_effect=lambda sym: series[sym]):
+            m.update_outcomes(ctx, tick[-1][0])
+        self.assertEqual(len(ctx.pending_outcomes), 1)
+        self.assertEqual(set(ctx.pending_outcomes[0]["done"]), {"5"})
+
+    def test_daily_gate_limits_calls(self):
+        ctx = m.Ctx()
+        ctx.pending_outcomes = [{"alert_id": "a3", "alert_type": "buy", "ticker": "TST",
+                                 "alert_date": "2026-12-01", "done": {}}]
+        ctx.outcomes_day = "2026-12-08"
+        with mock.patch.object(m, "update_outcomes") as upd:
+            m.maybe_update_outcomes(ctx)
+        upd.assert_not_called()
+
+    def test_notify_queues_an_outcome_to_follow(self):
+        ctx = m.Ctx()
+        ctx.notify("msg", "alert-z", {"alert_type": "buy", "ticker": "TST", "signal": "Fort",
+                                      "signal_points": 6})
+        self.assertEqual(len(ctx.pending_outcomes), 1)
+        self.assertEqual(ctx.pending_outcomes[0]["ticker"], "TST")
+
+    def test_old_journal_header_is_kept_aside(self):
+        Path("signals").mkdir()
+        Path("signals/journal.csv").write_text("detected_at,ticker\n2026-01-01,OLD\n", encoding="utf-8")
+        m.append_journal([{"detected_at": "2026-12-08", "ticker": "NEW", "alert_type": "buy"}])
+        self.assertTrue(list(Path("signals").glob("journal_ancien_*.csv")))
+        text = Path("signals/journal.csv").read_text(encoding="utf-8")
+        self.assertTrue(text.splitlines()[0].startswith("detected_at,alert_type,ticker"))
+        self.assertIn("NEW", text)
+
+
+
+class DailyBarsParsingTests(unittest.TestCase):
+    def test_daily_bars_parsing_skips_bad_lines(self):
+        csv_text = ("Date,Open,High,Low,Close,Volume\n"
+                    "2026-12-02,1,1,1,2.5,100\n"
+                    "2026-12-01,1,1,1,2.0,100\n"
+                    "2026-12-03,1,1,1,N/D,100\n")
+        with mock.patch.object(m.requests, "get", return_value=mock.Mock(text=csv_text)):
+            bars = m.fetch_daily_bars("sail")
+        self.assertEqual(bars, [("2026-12-01", 2.0), ("2026-12-02", 2.5)])
 
 
 if __name__ == "__main__":
