@@ -303,7 +303,7 @@ To test without waiting for a real signal, temporarily lower `MIN_BUY_USD` (for 
 
 - Only **non-derivative** securities (Table I) are monitored. Code `P` is a purchase in the open market **or a private purchase**: the form does not say how it was financed. Code `S` is a sale. Derivatives (Table II: options, warrants) are not monitored, and their amounts are never mixed with shares.
 - Several security classes in one Form 4 (for example Common and Preferred Stock) are grouped separately, and no total is computed across classes.
-- Form 4/A amendments are not monitored yet. An amendment that corrects an earlier alert will not update it.
+- **Form 4/A amendments are not monitored.** The SEC lists them under their own form type (`4/A`), which this monitor does not read. An amendment that corrects a transaction already alerted (price, date, quantity) is therefore not reflected in the alert. Amendments are rare for insider purchases; check the original Form 4 on SEC EDGAR if an alert looks inconsistent.
 - Footnotes (for example the weighted-average price note) are not displayed yet.
 - Insider sales are a weak signal: many are scheduled in advance (Rule 10b5-1) or motivated by taxes and diversification.
 - The signal strength is a simple rule-based indicator. It does not take the stock price, market capitalization or upcoming earnings into account, and its predictive value has **not** been backtested yet.
