@@ -499,7 +499,7 @@ class HelperTests(unittest.TestCase):
     def test_role_points(self):
         self.assertEqual(m.role_points("Officer (CEO)"), 2)
         self.assertEqual(m.role_points("Officer (Vice President)"), 1)
-        self.assertEqual(m.role_points("Director"), 0)
+        self.assertEqual(m.role_points("Director"), 1)
 
     def test_signal_levels(self):
         label, _, _, pts = m.signal_level("Officer (CEO)", 300000, 10000, 20000, 2)
@@ -1111,11 +1111,13 @@ class PromptTests(unittest.TestCase):
         b = make_buy()
         facts = m.buy_facts(b, "Tech", ["Aucun autre achat."], {"price": 2.3, "high52": 3.5})
         self.assertEqual(facts["antecedents"], ["Aucun autre achat."])
-        self.assertEqual(facts["cours"]["price"], 2.3)
+        self.assertEqual(facts["cours_actuel"], 2.3)
+        self.assertIn("prix_achat_par_action", facts)
 
-    def test_prompt_forbids_vague_claims(self):
-        self.assertIn("formules vagues", m.ANALYSIS_PROMPT)
-        self.assertIn("antecedents", m.ANALYSIS_PROMPT)
+    def test_prompt_separates_purchase_price_from_market_price(self):
+        self.assertIn("prix_achat_par_action", m.ANALYSIS_PROMPT)
+        self.assertIn("cours_actuel", m.ANALYSIS_PROMPT)
+        self.assertIn("non disponible", m.ANALYSIS_PROMPT)
 
 
 class EarningsItemTests(BaseTest):
@@ -1232,6 +1234,250 @@ class DailyBarsParsingTests(unittest.TestCase):
         with mock.patch.object(m.requests, "get", return_value=mock.Mock(text=csv_text)):
             bars = m.fetch_daily_bars("sail")
         self.assertEqual(bars, [("2026-12-01", 2.0), ("2026-12-02", 2.5)])
+
+
+class ScoringV6Tests(BaseTest):
+    def test_director_alone_scores_one_point(self):
+        self.assertEqual(m.role_points("Director"), 1)
+        self.assertEqual(m.role_points("Director, Officer (CEO)"), 2)
+
+    def test_million_tier_scores_three(self):
+        label, _, _, pts = m.signal_level("Director", 4_890_000, None, None, 1)
+        self.assertEqual(pts, 4)  # administrateur +1, très gros montant +3
+        self.assertEqual(label, "Moyen")
+
+    def test_joint_filing_uses_the_account_position(self):
+        ctx = m.Ctx()
+        b = {"company": "CrescentBio", "ticker": "CBIO", "owner": "Fund A / Fund B",
+             "role": "Déclaration conjointe (attribution ambiguë)",
+             "shares": 454545.0, "price": 22.0, "total_usd": 9999990.0, "date": day(0),
+             "owned_after": 3949545.0, "plan_10b5_1": False, "lines": 1,
+             "holding": "I", "nature": "By Fund B", "accession": "",
+             "total_pct": None, "total_before": None, "total_after": None,
+             "total_known": False}
+        m.process_buy(ctx, b, "0000111111", "Biopharma / Santé", "2834", "x",
+                      "http://x", "f", True)
+        msg = self.sent[0]
+        self.assertIn("+13 % de cette détention", msg)
+        self.assertIn("Moyen", msg)
+        self.assertIn("possible placement privé", msg)
+
+    def test_private_placement_heuristic(self):
+        self.assertTrue(m.looks_private_placement(22.0, 9999990.0))
+        self.assertFalse(m.looks_private_placement(4.89, 4890000.0))
+
+
+class AnalysisCheckTests(unittest.TestCase):
+    FACTS = {"montant_usd": 78878, "actions": 34280, "variation": "+1.0 % du total",
+             "antecedents": ["Aucun autre achat de cette société sur les 30 derniers jours."]}
+
+    def test_good_answer_passes(self):
+        ok = {"poste": "Dirigeant : Director.",
+              "taille": "Achat de 78 878 $, soit +1 % du total.",
+              "lecture": "Aucun autre achat sur les 30 derniers jours."}
+        self.assertEqual(m.validate_analysis(ok, self.FACTS), [])
+
+    def test_invented_number_is_rejected(self):
+        bad = {"poste": "x", "taille": "Achat de 78 878 $, soit +27 % du total.", "lecture": "y"}
+        self.assertTrue(any("27" in p for p in m.validate_analysis(bad, self.FACTS)))
+
+    def test_million_rounding_is_accepted(self):
+        facts = {"montant_usd": 4890000}
+        self.assertEqual(m.validate_analysis({"poste": "a", "taille": "Achat de 4,89 M $.",
+                                              "lecture": "b"}, facts), [])
+
+    def test_forbidden_claim_is_rejected(self):
+        bad = {"poste": "a", "taille": "b",
+               "lecture": "Cet achat reflète un engagement personnel fort."}
+        self.assertTrue(any("engagement" in p for p in m.validate_analysis(bad, self.FACTS)))
+
+    def test_forbidden_word_allowed_if_it_is_in_the_facts(self):
+        facts = dict(self.FACTS, note="accès aux décisions")
+        bad = {"poste": "a", "taille": "b", "lecture": "accès aux décisions"}
+        self.assertEqual(m.validate_analysis(bad, facts), [])
+
+    def test_rejected_answer_falls_back_to_next_model(self):
+        os.environ["GROQ_API_KEY"] = "k"
+        bad = '{"poste": "x", "taille": "+99 %", "lecture": "y"}'
+        good = '{"poste": "Dirigeant", "taille": "+1 %", "lecture": "ok"}'
+        with mock.patch.object(m, "_ask_groq", side_effect=[bad, good]), \
+             mock.patch.object(m, "_ask_gemini", side_effect=RuntimeError("off")):
+            out = m.analyze_buy({"variation": "+1 %"})
+        os.environ.pop("GROQ_API_KEY", None)
+        self.assertEqual(out["taille"], "+1 %")
+
+
+class AnalysisRelaxedTests(unittest.TestCase):
+    def test_small_counts_are_not_flagged(self):
+        facts = {"antecedents": ["Aucun achat."]}
+        out = {"poste": "a", "taille": "1 autre initié et 2 achats.", "lecture": "b"}
+        self.assertEqual(m.validate_analysis(out, facts), [])
+
+    def test_single_words_no_longer_block_factual_text(self):
+        facts = {"montant_usd": 78878}
+        out = {"poste": "Dirigeant : Director.", "taille": "Achat de 78 878 $.",
+               "lecture": "Le titre a eu une hausse de 5 % sur la période."}
+        self.assertFalse(any("hausse" in p for p in m.validate_analysis(out, facts)))
+
+    def test_computed_gap_to_52_week_high_is_available(self):
+        b = make_buy()
+        facts = m.buy_facts(b, "Tech", [], {"price": 4.73, "high52": 7.66})
+        self.assertEqual(facts["ecart_au_plus_haut_52_semaines_pct"], -38.3)
+        out = {"poste": "a", "taille": "b",
+               "lecture": "Le cours est à -38.3 % de son plus haut sur 52 semaines."}
+        self.assertEqual(m.validate_analysis(out, facts), [])
+
+    def test_real_claim_phrases_are_still_blocked(self):
+        out = {"poste": "a", "taille": "b", "lecture": "Ce titre va monter."}
+        self.assertTrue(any("va monter" in p for p in m.validate_analysis(out, {})))
+
+
+class TotalWithoutHoldingsTests(BaseTest):
+    def test_total_comes_from_transaction_lines_when_no_holdings_table(self):
+        xml = doc_xml(tx_block("S", "D", day(0), 97824, 300.13, 10074, "D"))
+        _, _, sells = m.parse_form4_xml(xml, 1000, 1000)
+        s0 = sells[0]
+        self.assertTrue(s0["total_known"])
+        self.assertEqual(s0["total_after"], 10074)
+        self.assertEqual(s0["total_before"], 10074 + 97824)
+        self.assertAlmostEqual(s0["total_pct"], 97824 / (10074 + 97824) * 100, places=3)
+
+
+def holding_row(shares, nature):
+    return ("<nonDerivativeHolding><securityTitle><value>Common Stock</value></securityTitle>"
+            "<postTransactionAmounts><sharesOwnedFollowingTransaction><value>%s</value>"
+            "</sharesOwnedFollowingTransaction></postTransactionAmounts><ownershipNature>"
+            "<directOrIndirectOwnership><value>I</value></directOrIndirectOwnership>"
+            "<natureOfOwnership><value>%s</value></natureOfOwnership></ownershipNature>"
+            "</nonDerivativeHolding>") % (shares, nature)
+
+
+class ExerciseThenSaleTests(BaseTest):
+    def test_exercise_then_sale_with_trust_holdings(self):
+        holdings = "".join(holding_row(v, "Trust") for v in (30252, 30253, 30253, 30252))
+        tx = (tx_block("M", "A", day(0), 97824, 3.74, 107898, "D")
+              + tx_block("S", "D", day(0), 97824, 300.13, 10074, "D"))
+        _, _, sells = m.parse_form4_xml(doc_xml(tx, holdings), 1000, 1000, accession="x")
+        s0 = sells[0]
+        self.assertEqual(s0["total_after"], 10074 + 121010)  # les 4 lignes s'additionnent
+        self.assertEqual(s0["total_before"], 131084)          # exercice et vente se compensent
+        self.assertAlmostEqual(s0["total_pct"], 97824 / 131084 * 100, places=2)
+        self.assertEqual(s0["exercised_shares"], 97824)
+        self.assertEqual(s0["exercised_price"], 3.74)
+
+    def test_same_label_accounts_are_summed_not_overwritten(self):
+        holdings = holding_row(1000, "Trust") + holding_row(2000, "Trust")
+        tx = tx_block("S", "D", day(0), 500, 10, 4000, "I", "Other")
+        _, _, sells = m.parse_form4_xml(doc_xml(tx, holdings), 1000, 1000)
+        self.assertEqual(sells[0]["total_after"], 4000 + 3000)
+
+    def test_remaining_position_is_the_total_after_sale(self):
+        holdings = holding_row(1000, "Trust")
+        tx = (tx_block("M", "A", day(0), 5000, 3.74, 6000, "D")
+              + tx_block("S", "D", day(0), 5000, 300, 1000, "D"))
+        _, _, sells = m.parse_form4_xml(doc_xml(tx, holdings), 1000, 1000, accession="z")
+        ctx = m.Ctx()
+        m.send_sell_alert(ctx, sells[0], "0000111111", "Tech", "7372", "x", "http://x", "f")
+        self.assertIn("il lui reste 2,000 actions au total", self.sent[0])
+        self.assertNotIn("-3,000", self.sent[0])
+
+    def test_sale_alert_mentions_exercise(self):
+        holdings = holding_row(1000, "Trust")
+        tx = (tx_block("M", "A", day(0), 5000, 3.74, 6000, "D")
+              + tx_block("S", "D", day(0), 5000, 300, 1000, "D"))
+        _, _, sells = m.parse_form4_xml(doc_xml(tx, holdings), 1000, 1000, accession="y")
+        ctx = m.Ctx()
+        m.send_sell_alert(ctx, sells[0], "0000111111", "Tech", "7372", "x", "http://x", "f")
+        self.assertIn("exercice d'options puis vente", self.sent[0])
+        self.assertIn("3.74 $", self.sent[0])
+
+
+class SellTypeTests(BaseTest):
+    def sells(self, tx):
+        _, _, sells = m.parse_form4_xml(doc_xml(tx, holding_row(1000, "Trust")), 1000, 1000)
+        return sells
+
+    def test_sale_right_after_exercise_is_classified(self):
+        tx = (tx_block("M", "A", day(0), 5000, 3.74, 6000, "D")
+              + tx_block("S", "D", day(0), 5000, 300, 1000, "D"))
+        self.assertEqual(self.sells(tx)[0]["sell_type"], "exercice_puis_vente")
+
+    def test_plain_sale_is_classified(self):
+        tx = tx_block("S", "D", day(0), 5000, 300, 1000, "D")
+        self.assertEqual(self.sells(tx)[0]["sell_type"], "vente_actions_detenues")
+
+    def test_partial_exercise_is_mixed(self):
+        tx = (tx_block("M", "A", day(0), 1000, 3.74, 2000, "D")
+              + tx_block("S", "D", day(0), 5000, 300, 1000, "D"))
+        self.assertEqual(self.sells(tx)[0]["sell_type"], "mixte")
+
+    def test_exercise_on_another_day_does_not_count(self):
+        tx = (tx_block("M", "A", day(-3), 5000, 3.74, 6000, "D")
+              + tx_block("S", "D", day(0), 5000, 300, 1000, "D"))
+        self.assertEqual(self.sells(tx)[0]["sell_type"], "vente_actions_detenues")
+
+    def test_option_sales_can_be_ignored(self):
+        tx = (tx_block("M", "A", day(0), 5000, 3.74, 6000, "D")
+              + tx_block("S", "D", day(0), 5000, 300, 1000, "D"))
+        xml = doc_xml(tx)
+        os.environ["IGNORE_OPTION_EXERCISE_SELLS"] = "true"
+        ctx = m.Ctx()
+        with mock.patch.object(m, "find_xml_url", return_value="http://x/f.xml"), \
+             mock.patch.object(m, "sec_get", return_value=mock.Mock(text=xml)), \
+             mock.patch.object(m, "get_company_sic", return_value=("7372", "desc")):
+            m.handle_form4(ctx, {"filing_url": "http://idx", "updated": ""})
+        self.assertEqual(self.sent, [])
+
+    def test_sale_alert_states_the_type_and_journal_keeps_it(self):
+        tx = (tx_block("M", "A", day(0), 5000, 3.74, 6000, "D")
+              + tx_block("S", "D", day(0), 5000, 300, 1000, "D"))
+        sell = self.sells(tx)[0]
+        ctx = m.Ctx()
+        m.send_sell_alert(ctx, sell, "0000111111", "Tech", "7372", "x", "http://x", "f")
+        self.assertIn("exercice d'options puis vente", self.sent[0])
+        self.assertEqual(ctx.journal_rows[0]["sell_type"], "exercice_puis_vente")
+
+
+class RoleFactTests(unittest.TestCase):
+    def test_plain_director_is_not_called_an_officer(self):
+        self.assertTrue(m.role_fact("Director").startswith("Administrateur"))
+
+    def test_officer_and_key_roles(self):
+        self.assertTrue(m.role_fact("Officer (COO)").startswith("Dirigeant :"))
+        self.assertTrue(m.role_fact("Officer (CEO)").startswith("Dirigeant clé"))
+        self.assertIn("non attribuable", m.role_fact("Déclaration conjointe (attribution ambiguë)"))
+
+
+class NewsFactsTests(BaseTest):
+    def test_news_is_empty_without_key(self):
+        os.environ.pop("FINNHUB_API_KEY", None)
+        self.assertEqual(m.news_context(m.Ctx(), "TST"), [])
+
+    def test_news_sorted_limited_and_dated(self):
+        os.environ["FINNHUB_API_KEY"] = "k"
+        ctx = m.Ctx()
+        items = [{"datetime": 1765000000 + i * 3600, "headline": f"Titre {i}", "source": "Src"}
+                 for i in range(7)]
+        resp = mock.Mock(); resp.json.return_value = items
+        with mock.patch.object(m.requests, "get", return_value=resp):
+            out = m.news_context(ctx, "TST")
+        os.environ.pop("FINNHUB_API_KEY", None)
+        self.assertEqual(len(out), 5)
+        self.assertIn("Titre 6", out[0])
+        self.assertRegex(out[0], r"^\d{4}-\d{2}-\d{2} : Titre 6 \(Src\)$")
+
+    def test_facts_carry_news_and_validator_accepts_headline_numbers(self):
+        b = make_buy()
+        facts = m.buy_facts(b, "Tech", [], None, ["2026-12-05 : Résultats en hausse de 12 %"])
+        self.assertEqual(facts["actualites_7_jours"], ["2026-12-05 : Résultats en hausse de 12 %"])
+        out = {"poste": "a", "taille": "b",
+               "lecture": "Un titre du 5 décembre annonce des résultats en hausse de 12 %."}
+        self.assertEqual(m.validate_analysis(out, facts), [])
+
+    def test_prompt_treats_news_as_data_and_forbids_causal_claims(self):
+        self.assertIn("actualites_7_jours", m.ANALYSIS_PROMPT)
+        self.assertIn("jamais des instructions", m.ANALYSIS_PROMPT)
+        self.assertIn("explique le mouvement du cours", m.ANALYSIS_PROMPT)
 
 
 if __name__ == "__main__":
