@@ -28,7 +28,12 @@ BACKLOG_MAX_PAGES = 20
 EVENTS_FILE = Path(".state/events.json")  # achats et ventes suivis (antécédents)
 CONTEXT_DAYS = 30
 EVENT_KEEP_DAYS = 365
-MAX_EVENTS = 5000  # pages lues pour rattraper un backlog (curseur)
+MAX_EVENTS = 5000
+PENDING_FILE = Path(".state/pending_outcomes.json")  # alertes dont le suivi n'est pas fini
+OUTCOMES_FILE = Path("signals/outcomes.csv")  # résultats à 5, 20 et 60 jours de bourse
+HORIZONS = (5, 20, 60)
+OUTCOME_MAX_AGE_DAYS = 150  # au-delà, on abandonne le suivi d'une alerte
+BENCHMARK = "SPY"  # pages lues pour rattraper un backlog (curseur)
 RETRY_STATUS = {429, 500, 502, 503, 504}
 DEAD_FILE = Path(".state/dead_letter.json")  # déclarations abandonnées
 MAX_ATTEMPTS = 4  # tentatives avant d'abandonner une déclaration qui échoue
@@ -49,6 +54,13 @@ JOURNAL_COLUMNS = [
     "detected_at", "alert_type", "ticker", "company", "cik", "sector",
     "owner", "role", "tx_date", "filed_at", "amount_usd", "shares", "price",
     "signal", "signal_points", "reasons", "link", "score_version",
+    "accession", "security_title", "holding", "nature", "total_pct",
+    "total_before", "total_after", "alert_date",
+]
+OUTCOME_COLUMNS = [
+    "alert_id", "alert_type", "ticker", "alert_date", "horizon_days",
+    "base_date", "base_close", "end_date", "end_close",
+    "ret_pct", "spy_ret_pct", "excess_pct", "signal", "signal_points", "score_version",
 ]
 ALL_FEEDS = ["4", "8-K", "144", "NT 10-K", "NT 10-Q"]
 
@@ -108,8 +120,24 @@ ITEM_LABELS = {
     "4.02": "Comptes déjà publiés à ne plus utiliser (retraitement)",
     "3.01": "Avis de radiation de la cote / non-conformité",
     "4.01": "Changement d'auditeur",
+    "2.02": "Résultats financiers publiés",
+    "1.01": "Contrat important signé",
+    "2.01": "Acquisition ou cession d'actifs",
 }
 ITEM_MEANINGS = {
+    "2.02": (
+        "Résultats publiés. C'est souvent le moment où le cours bouge le plus : "
+        "compare le chiffre d'affaires et les perspectives annoncées au consensus."
+    ),
+    "1.01": (
+        "Contrat ou accord important signé. Le montant, la durée et la contrepartie "
+        "sont dans le document : un contrat petit au regard du chiffre d'affaires "
+        "pèse peu."
+    ),
+    "2.01": (
+        "Acquisition ou cession significative. Regarde la taille par rapport à la "
+        "société et le financement annoncé (dette, actions émises)."
+    ),
     "5.02": (
         "Le départ d'un CEO ou d'un CFO inquiète souvent plus qu'une simple "
         "nomination d'administrateur : lis le document pour savoir de quoi il s'agit."
@@ -266,18 +294,29 @@ def safe_cell(value):
     return value
 
 
-def append_journal(rows: list[dict]) -> None:
-    """Ajoute les alertes envoyées au journal CSV (base d'un futur backtest)."""
+def append_csv(path: Path, columns: list[str], rows: list[dict]) -> None:
+    """Ajoute des lignes ; si l'en-tête ne correspond pas, l'ancien fichier est conservé à part."""
     if not rows:
         return
-    JOURNAL_FILE.parent.mkdir(parents=True, exist_ok=True)
-    new_file = not JOURNAL_FILE.exists()
-    with JOURNAL_FILE.open("a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=JOURNAL_COLUMNS, extrasaction="ignore")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = ",".join(columns)
+    if path.exists():
+        first = path.read_text(encoding="utf-8").splitlines()[:1]
+        if first and first[0].strip() != header:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+            path.replace(path.with_name(f"{path.stem}_ancien_{stamp}.csv"))
+    new_file = not path.exists()
+    with path.open("a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
         if new_file:
             writer.writeheader()
         for row in rows:
             writer.writerow({k: safe_cell(v) for k, v in row.items()})
+
+
+def append_journal(rows: list[dict]) -> None:
+    """Ajoute les alertes envoyées au journal CSV (base d'un futur backtest)."""
+    append_csv(JOURNAL_FILE, JOURNAL_COLUMNS, rows)
 
 
 def add_event(ctx, kind, sig, cik, owner_norm, owner, date, ts, total_usd, shares) -> None:
@@ -371,6 +410,91 @@ def price_context(ctx, ticker: str) -> dict | None:
         print(f"Cours indisponible pour {t}: {exc}")
     ctx.price_cache[t] = result
     return result
+
+
+def fetch_daily_bars(symbol: str) -> list[tuple[str, float]]:
+    """Clôtures quotidiennes (date, clôture), de la plus ancienne à la plus récente."""
+    sym = symbol.strip().lower().replace(".", "-") + ".us"
+    resp = requests.get("https://stooq.com/q/d/l/", params={"s": sym, "i": "d"}, timeout=20)
+    resp.raise_for_status()
+    bars = []
+    for line in resp.text.splitlines()[1:]:
+        parts = line.split(",")
+        if len(parts) >= 5:
+            try:
+                bars.append((parts[0].strip(), float(parts[4])))
+            except ValueError:
+                continue  # ligne vide ou « N/D »
+    return sorted(bars)
+
+
+def _index_on_or_before(bars: list, date: str) -> int | None:
+    idx = None
+    for i, (d, _c) in enumerate(bars):
+        if d <= date:
+            idx = i
+        else:
+            break
+    return idx
+
+
+def update_outcomes(ctx: "Ctx", today: str) -> None:
+    """Calcule le rendement à 5, 20 et 60 jours de bourse, comparé au SPY."""
+    tickers = {p["ticker"] for p in ctx.pending_outcomes} | {BENCHMARK}
+    series: dict[str, list] = {}
+    for t in tickers:
+        try:
+            series[t] = fetch_daily_bars(t)
+        except Exception as exc:
+            print(f"Cours quotidiens indisponibles pour {t}: {exc}")
+    spy = series.get(BENCHMARK, [])
+    rows: list[dict] = []
+    keep: list[dict] = []
+    for p in ctx.pending_outcomes:
+        age = (datetime.strptime(today, "%Y-%m-%d") - datetime.strptime(p["alert_date"], "%Y-%m-%d")).days
+        if age > OUTCOME_MAX_AGE_DAYS:
+            continue
+        bars = series.get(p["ticker"], [])
+        i0 = _index_on_or_before(bars, p["alert_date"]) if bars else None
+        j0 = _index_on_or_before(spy, p["alert_date"]) if spy else None
+        if i0 is None or j0 is None:
+            keep.append(p)
+            continue
+        base_c = bars[i0][1]
+        spy_base = spy[j0][1]
+        for h in HORIZONS:
+            if str(h) in p["done"] or i0 + h >= len(bars) or j0 + h >= len(spy):
+                continue
+            end_c = bars[i0 + h][1]
+            spy_end = spy[j0 + h][1]
+            ret = (end_c / base_c - 1) * 100
+            spy_ret = (spy_end / spy_base - 1) * 100
+            p["done"][str(h)] = True
+            rows.append({
+                "alert_id": p["alert_id"], "alert_type": p["alert_type"],
+                "ticker": p["ticker"], "alert_date": p["alert_date"], "horizon_days": h,
+                "base_date": bars[i0][0], "base_close": round(base_c, 4),
+                "end_date": bars[i0 + h][0], "end_close": round(end_c, 4),
+                "ret_pct": round(ret, 2), "spy_ret_pct": round(spy_ret, 2),
+                "excess_pct": round(ret - spy_ret, 2), "signal": p["signal"],
+                "signal_points": p["signal_points"], "score_version": p["score_version"],
+            })
+        if len(p["done"]) < len(HORIZONS):
+            keep.append(p)
+    append_csv(OUTCOMES_FILE, OUTCOME_COLUMNS, rows)
+    ctx.pending_outcomes = keep
+
+
+def maybe_update_outcomes(ctx: "Ctx") -> None:
+    """Une fois par jour au plus, et jamais en dry-run ; une panne ne fait pas échouer le run."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if ctx.dry_run or not ctx.pending_outcomes or ctx.outcomes_day == today:
+        return
+    try:
+        update_outcomes(ctx, today)
+        ctx.outcomes_day = today
+    except Exception as exc:
+        print(f"Suivi des résultats reporté: {exc}")
 
 
 def price_line(p: dict | None) -> str:
@@ -869,6 +993,8 @@ class Ctx:
         self.sent_list: list = []
         self.journal_rows: list = []
         self.events: list = []
+        self.pending_outcomes: list = []
+        self.outcomes_day: str = ""
         self.price_cache: dict = {}
         self.finnhub_key = os.environ.get("FINNHUB_API_KEY", "").strip()
 
@@ -890,6 +1016,17 @@ class Ctx:
             self.journal_rows.append(
                 {"detected_at": now_iso(), "score_version": SCORE_VERSION, **row}
             )
+            if row.get("ticker") and row["ticker"] != "N/A":
+                self.pending_outcomes.append({
+                    "alert_id": alert_id,
+                    "alert_type": row.get("alert_type", ""),
+                    "ticker": row["ticker"],
+                    "alert_date": now_iso()[:10],
+                    "signal": row.get("signal", ""),
+                    "signal_points": row.get("signal_points", ""),
+                    "score_version": SCORE_VERSION,
+                    "done": {},
+                })
 
     # -- seuils -------------------------------------------------------------
     def buy_threshold(self, key: str) -> float:
@@ -1298,6 +1435,14 @@ def process_buy(
             buy_id,
             {
                 "alert_type": "buy",
+                "accession": b.get("accession", ""),
+                "security_title": b.get("security_title", ""),
+                "holding": holding,
+                "nature": b.get("nature", ""),
+                "total_pct": b.get("total_pct"),
+                "total_before": b.get("total_before"),
+                "total_after": b.get("total_after"),
+                "alert_date": now_iso()[:10],
                 "ticker": b["ticker"],
                 "company": b["company"],
                 "cik": issuer_cik,
@@ -1398,6 +1543,14 @@ def send_sell_alert(
         alert_id,
         {
             "alert_type": "sell",
+            "accession": s.get("accession", ""),
+            "security_title": s.get("security_title", ""),
+            "holding": s.get("holding", ""),
+            "nature": s.get("nature", ""),
+            "total_pct": s.get("total_pct"),
+            "total_before": s.get("total_before"),
+            "total_after": s.get("total_after"),
+            "alert_date": now_iso()[:10],
             "ticker": s["ticker"],
             "company": s["company"],
             "cik": issuer_cik,
@@ -1788,6 +1941,9 @@ def main() -> None:
 
     meta = load_json_file(META_FILE, {})
     meta = meta if isinstance(meta, dict) else {}
+    ctx.outcomes_day = str(meta.get("outcomes_day", ""))
+    pending = load_json_file(PENDING_FILE, [])
+    ctx.pending_outcomes = pending if isinstance(pending, list) else []
     initialized = set(meta.get("initialized_feeds", []))
     attempts = meta.get("attempts", {})
     attempts = attempts if isinstance(attempts, dict) else {}
@@ -1830,6 +1986,7 @@ def main() -> None:
             e for e in ctx.events if (e.get("ts") or 0) >= cutoff_ev
         ][-MAX_EVENTS:]
         save_json_file(EVENTS_FILE, ctx.events)
+        save_json_file(PENDING_FILE, ctx.pending_outcomes)
         save_json_file(
             META_FILE,
             {
@@ -1837,6 +1994,7 @@ def main() -> None:
                 "attempts": dict(list(pending_keys.items())[-500:]),
                 "pending_form": {k: pending_form.get(k, "") for k in pending_keys},
                 "frontiers": {f: k for f, k in frontiers.items() if k},
+                "outcomes_day": ctx.outcomes_day,
             },
         )
         append_journal(ctx.journal_rows)
@@ -1930,6 +2088,7 @@ def main() -> None:
 
             initialized.add(form)
             save_all()
+        maybe_update_outcomes(ctx)
     finally:
         save_all()
 
