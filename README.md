@@ -288,7 +288,8 @@ A filing that still fails after 4 attempts is written to `.state/dead_letter.jso
 
 - A Form 4 filed jointly by several reporting owners counts as **one insider**, with the role "Déclaration conjointe (attribution ambiguë)". No role bonus is applied, because the filing does not say which owner made which transaction.
 - Lines are grouped by date, transaction code, direct/indirect holding and nature of ownership (for example "By Trust"). Each group has its own position, so two indirect accounts on the same day are never merged.
-- The position change is measured against the insider's **total holdings**: one value per holding (direct, or each indirect account) taken from the transaction table and the holdings table of the Form 4. The alert shows both the change in total holdings and the change in the account concerned, for example `+3.4 % du total ; +100 % de cette détention`.
+- Direct holdings and indirect holdings are **never added together** for one variation. For a direct purchase or sale, the gross percentage is the shares traded divided by the position just before the first line of the group; the net percentage is the change from the position at the start of the filing. Indirect holdings (for example a spouse's account) are shown separately. For an indirect purchase, the base is the whole class of that holding, as before.
+- If the lines of a Form 4 do not chain (each line must start from the previous balance), the alert says the position is not verified and shows no percentage.
 - If the holdings table is missing, or the filing is joint, the total is marked as not determinable and no position points are given.
 - Sales use the same logic: the sold part is shown relative to the total holdings and to the account concerned.
 - A filing whose XML or required fields are missing is retried, never recorded as "no signal".
