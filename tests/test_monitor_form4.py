@@ -26,7 +26,7 @@ ENV_KEYS = [
     "MIN_SELL_USD_BY_SECTOR", "IGNORE_10B5_1_SELLS", "CLUSTER_DAYS",
     "CLUSTER_MIN_INSIDERS", "CLUSTER_MIN_USD", "WATCH_8K_ITEMS", "ENABLED_FEEDS",
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "GROQ_API_KEY", "GEMINI_API_KEY",
-    "DRY_RUN", "REPLAY_KEYS", "ENABLED_FEEDS",
+    "DRY_RUN", "REPLAY_KEYS", "ENABLED_FEEDS", "FINNHUB_API_KEY",
 ]
 
 
@@ -1018,6 +1018,103 @@ class XmlLookupTests(BaseTest):
         with mock.patch.object(m, "sec_get", return_value=mock.Mock(text=html_index)):
             self.assertEqual(m.find_xml_url("https://www.sec.gov/x-index.htm", {}),
                              "https://www.sec.gov/a/raw.xml")
+
+
+class ContextTests(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.ctx = m.Ctx()
+
+    def buy(self, owner, days_ago, total=50000.0, role="Officer (CEO)"):
+        b = make_buy(owner=owner, total=total, date=day(-days_ago), role=role)
+        m.process_buy(self.ctx, b, "0000111111", "Biopharma / Santé", "2834", "x",
+                      "http://x/f.xml", "f", True)
+        return b
+
+    def test_other_insider_buying_is_cited_by_name(self):
+        self.buy("Alice A", 2)
+        lines = m.insider_context(self.ctx, "0000111111", m.norm("Bob B"),
+                                  time.time(), "bob-sig")
+        self.assertTrue(any("Alice A" in l and "1 autre" in l for l in lines))
+
+    def test_previous_operation_of_same_insider_is_dated(self):
+        self.buy("Alice A", 10)
+        lines = m.insider_context(self.ctx, "0000111111", m.norm("Alice A"),
+                                  time.time(), "new-sig")
+        self.assertTrue(any("10 jours avant" in l for l in lines))
+
+    def test_first_operation_is_stated(self):
+        lines = m.insider_context(self.ctx, "0000111111", m.norm("Zoe Z"),
+                                  time.time(), "x")
+        self.assertTrue(any("Première opération" in l for l in lines))
+        self.assertTrue(any("Aucun autre achat" in l for l in lines))
+
+    def test_alert_shows_antecedents_block(self):
+        self.buy("Alice A", 3)
+        self.sent.clear()
+        self.buy("Bob B", 0)
+        msg = self.sent[0]
+        self.assertIn("📚 <b>Antécédents</b>", msg)
+        self.assertIn("Alice A", msg)
+
+    def test_sell_is_recorded_for_later_context(self):
+        xml = (
+            "<ownershipDocument><aff10b5One>0</aff10b5One><issuer><issuerCik>0000111111</issuerCik>"
+            "<issuerName>TestCo</issuerName><issuerTradingSymbol>TST</issuerTradingSymbol></issuer>"
+            "<reportingOwner><reportingOwnerId><rptOwnerName>Carol C</rptOwnerName></reportingOwnerId>"
+            "<reportingOwnerRelationship><isOfficer>1</isOfficer><officerTitle>CFO</officerTitle>"
+            "</reportingOwnerRelationship></reportingOwner><nonDerivativeTable>"
+            "<nonDerivativeTransaction><transactionDate><value>%s</value></transactionDate>"
+            "<transactionCoding><transactionCode>S</transactionCode></transactionCoding>"
+            "<transactionAmounts><transactionShares><value>60000</value></transactionShares>"
+            "<transactionPricePerShare><value>10</value></transactionPricePerShare>"
+            "</transactionAmounts></nonDerivativeTransaction></nonDerivativeTable></ownershipDocument>"
+        ) % day(-1)
+        _, _, sells = m.parse_form4_xml(xml, 10000, 500000, accession="0001-26-000009")
+        m.send_sell_alert(self.ctx, sells[0], "0000111111", "Biopharma / Santé", "2834", "x",
+                          "http://x", "f")
+        self.assertEqual([e["kind"] for e in self.ctx.events], ["sell"])
+        self.buy("Bob B", 0)
+        self.assertIn("1 vente", self.sent[-1])
+
+
+class PriceContextTests(BaseTest):
+    def test_no_key_means_no_price_call(self):
+        os.environ.pop("FINNHUB_API_KEY", None)
+        ctx = m.Ctx()
+        with mock.patch.object(m.requests, "get") as get:
+            self.assertIsNone(m.price_context(ctx, "TST"))
+        get.assert_not_called()
+
+    def test_price_and_52_week_high(self):
+        os.environ["FINNHUB_API_KEY"] = "k"
+        ctx = m.Ctx()
+        quote = mock.Mock(); quote.json.return_value = {"c": 2.30}
+        metric = mock.Mock(); metric.json.return_value = {"metric": {"52WeekHigh": 3.5}}
+        with mock.patch.object(m.requests, "get", side_effect=[quote, metric]):
+            p = m.price_context(ctx, "NTHI")
+        self.assertEqual(p, {"price": 2.30, "high52": 3.5})
+        self.assertIn("-34 % vs plus haut 52 semaines", m.price_line(p))
+        os.environ.pop("FINNHUB_API_KEY", None)
+
+    def test_failure_returns_none_without_breaking(self):
+        os.environ["FINNHUB_API_KEY"] = "k"
+        ctx = m.Ctx()
+        with mock.patch.object(m.requests, "get", side_effect=RuntimeError("down")):
+            self.assertIsNone(m.price_context(ctx, "TST"))
+        os.environ.pop("FINNHUB_API_KEY", None)
+
+
+class PromptTests(unittest.TestCase):
+    def test_facts_carry_antecedents_and_price(self):
+        b = make_buy()
+        facts = m.buy_facts(b, "Tech", ["Aucun autre achat."], {"price": 2.3, "high52": 3.5})
+        self.assertEqual(facts["antecedents"], ["Aucun autre achat."])
+        self.assertEqual(facts["cours"]["price"], 2.3)
+
+    def test_prompt_forbids_vague_claims(self):
+        self.assertIn("formules vagues", m.ANALYSIS_PROMPT)
+        self.assertIn("antecedents", m.ANALYSIS_PROMPT)
 
 
 if __name__ == "__main__":
