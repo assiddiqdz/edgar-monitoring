@@ -55,7 +55,7 @@ jobs:
           MIN_SELL_USD_BY_SECTOR: "tech=1000000,banks=100000"
           IGNORE_10B5_1_SELLS: "true"
           CLUSTER_DAYS: "7"
-          WATCH_8K_ITEMS: "4.02,4.01" # 5.02, 3.01
+          WATCH_8K_ITEMS: "4.02,4.01,2.02,1.01,2.01" # 5.02, 3.01
         run: python monitor_form4.py
 
       - name: Commit signals journal
