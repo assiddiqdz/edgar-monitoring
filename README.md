@@ -45,6 +45,9 @@ Core details depend on the alert type:
   - `4.02`: previously issued financials should no longer be relied upon
   - `3.01`: delisting notice or listing rule non-compliance
   - `4.01`: change of auditor
+  - `2.02`: results of operations published (earnings: the usual trigger for large price moves)
+  - `1.01`: material agreement signed
+  - `2.01`: completion of an acquisition or disposition of assets
 - **Late filing**: company and form type. The reason for the delay is detailed in the filing itself.
 
 Beginner-friendly additions, added to the relevant alerts:
@@ -160,7 +163,7 @@ Optional settings (defaults shown). Only add the ones you want to change:
 | `CLUSTER_DAYS` | `7` | Window used to detect clustered buys |
 | `CLUSTER_MIN_INSIDERS` | `2` | Number of distinct insiders needed for a clustered-buy alert |
 | `CLUSTER_MIN_USD` | `5000` | Smallest purchase that still counts toward a cluster (it does not trigger an alert by itself) |
-| `WATCH_8K_ITEMS` | `5.02,4.02,3.01,4.01` | 8-K items that trigger an alert. Item `5.02` is noisy: remove it to cut alerts |
+| `WATCH_8K_ITEMS` | `5.02,4.02,3.01,4.01,2.02,1.01,2.01` | 8-K items that trigger an alert. Item `5.02` is noisy: remove it to cut alerts |
 | `DRY_RUN` | `false` | Set to `true` to print alerts to the logs instead of sending them. Nothing is recorded as sent |
 | `REPLAY_KEYS` | none | Comma-separated filing keys to reprocess in one run (see "Dead letter and replay") |
 | `ENABLED_FEEDS` | `4,8-K,144,NT 10-K,NT 10-Q` (code default) | Feeds to monitor. The production workflow uses `4,8-K,NT 10-K,NT 10-Q`: Form 144 is off because Form 4 sales report the same sales |
@@ -308,6 +311,22 @@ Each buy and sell alert then shows an **Antécédents** block with facts only:
 If `FINNHUB_API_KEY` is set, the block also shows the last price and the distance from the 52-week high. Without the key, or if the call fails, the alert is sent without this line. The price is a free-tier quote and may be delayed.
 
 The AI analysis receives the same facts. Its prompt requires each field to cite a precise fact from these lists, and forbids vague formulas. When the lists are empty, it must say so.
+
+## Outcome tracking: did the alert work?
+
+Every alert is written to `signals/journal.csv` with the fields needed to compare later: detection time, accession, security class, holding type and nature, position change in total and in the account, signal level and points, and the score version.
+
+Each alert is then followed in `signals/outcomes.csv`, once a day, at the closing price of the detection day and at 5, 20 and 60 trading days later:
+
+- `ret_pct`: the stock's return;
+- `spy_ret_pct`: the return of the SPY, the market benchmark;
+- `excess_pct`: the difference. This is the figure to look at: a stock that rises with the whole market shows a return but no excess.
+
+Daily prices come from Stooq (free, no key). An alert is followed for up to 150 days; then it is dropped.
+
+Two cautions:
+- Results are only meaningful after dozens of alerts per signal level. Before that, they are anecdotes.
+- If the journal's header changes (new version), the old file is kept aside as `journal_ancien_<date>.csv`, so the two periods are never mixed.
 
 ## Telegram limits
 
