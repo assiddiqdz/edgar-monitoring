@@ -975,5 +975,50 @@ class UniformRetryTests(BaseTest):
                                            "title": "144 - Foo (0000012345) (Subject)"})
 
 
+class WrongFormTests(BaseTest):
+    def test_entry_of_another_form_in_a_feed_is_skipped(self):
+        xml_feed = (
+            "<feed xmlns='http://www.w3.org/2005/Atom'>"
+            "<entry><id>k-497k</id><title>497K - Fidelity Fund (0001898391) (Filer)</title>"
+            "<updated>2026-12-08T08:27:58-05:00</updated>"
+            "<link href='http://idx/k-497k'/></entry></feed>"
+        )
+        handled = []
+        seen = []
+        with mock.patch.object(m, "fetch_feed", return_value=list(
+                ET.fromstring(xml_feed).findall("{http://www.w3.org/2005/Atom}entry"))), \
+             mock.patch.dict(m.HANDLERS, {"4": lambda ctx, e: handled.append(e["key"])}), \
+             tempfile.TemporaryDirectory() as d:
+            cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                Path(".state").mkdir()
+                Path(".state/seen_accessions.json").write_text(json.dumps(["old"]))
+                os.environ["ENABLED_FEEDS"] = "4"
+                m.main()
+                seen = json.loads(Path(".state/seen_accessions.json").read_text())
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(handled, [])
+        self.assertIn("k-497k", seen)
+
+
+class XmlLookupTests(BaseTest):
+    def test_rendered_only_index_resolves_to_raw_xml(self):
+        html_index = ('<a href="/Archives/edgar/data/1898391/000189839126000200/'
+                      'xslF345X05/wk-form4_1.xml">wk-form4_1.xml</a>')
+        with mock.patch.object(m, "sec_get", return_value=mock.Mock(text=html_index)):
+            url = m.find_xml_url("https://www.sec.gov/x-index.htm", {})
+        self.assertEqual(url, "https://www.sec.gov/Archives/edgar/data/1898391/"
+                              "000189839126000200/wk-form4_1.xml")
+
+    def test_raw_xml_is_preferred_over_rendered(self):
+        html_index = ('<a href="/a/xslF345X05/rendered.xml">r</a>'
+                      '<a href="/a/raw.xml">raw</a>')
+        with mock.patch.object(m, "sec_get", return_value=mock.Mock(text=html_index)):
+            self.assertEqual(m.find_xml_url("https://www.sec.gov/x-index.htm", {}),
+                             "https://www.sec.gov/a/raw.xml")
+
+
 if __name__ == "__main__":
     unittest.main()
