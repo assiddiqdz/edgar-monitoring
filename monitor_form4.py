@@ -462,12 +462,14 @@ def find_xml_url(filing_url: str, headers: dict[str, str]) -> str | None:
         return filing_url
     resp = sec_get(filing_url, headers)
     matches = re.findall(r'href="([^"]+\.xml)"', resp.text, flags=re.IGNORECASE)
-    for m in matches:
-        if "xsl" not in m.lower():
-            if m.startswith("http"):
-                return m
-            if m.startswith("/"):
-                return f"https://www.sec.gov{m}"
+    raw = [m for m in matches if "xsl" not in m.lower()]
+    # Version rendue (…/xslF345X05/fichier.xml) : le XML brut est au même endroit sans ce dossier
+    rendered = [re.sub(r"/xsl[^/]+/", "/", m, count=1) for m in matches if "xsl" in m.lower()]
+    for m in raw + rendered:
+        if m.startswith("http"):
+            return m
+        if m.startswith("/"):
+            return f"https://www.sec.gov{m}"
     return None
 
 
@@ -1731,6 +1733,14 @@ def main() -> None:
                 run_keys.add(key)
 
                 if first_run:
+                    seen.add(key)
+                    seen_list.append(key)
+                    continue
+
+                # Le flux peut contenir un autre formulaire : on ne traite que le sien
+                listed_form = parse_title(e["title"])[0]
+                if listed_form and listed_form != form:
+                    print(f"Entrée ignorée: {listed_form} dans le flux {form} ({e['filing_url']})")
                     seen.add(key)
                     seen_list.append(key)
                     continue
