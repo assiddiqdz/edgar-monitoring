@@ -1043,7 +1043,8 @@ class ContextTests(BaseTest):
         self.buy("Alice A", 10)
         lines = m.insider_context(self.ctx, "0000111111", m.norm("Alice A"),
                                   time.time(), "new-sig")
-        self.assertTrue(any("10 jours avant" in l for l in lines))
+        # Le nombre de jours dépend de l'heure d'exécution (transaction à midi UTC)
+        self.assertTrue(any(("9 jours avant" in l or "10 jours avant" in l) for l in lines))
 
     def test_first_operation_is_stated(self):
         lines = m.insider_context(self.ctx, "0000111111", m.norm("Zoe Z"),
@@ -1203,7 +1204,7 @@ class OutcomeTests(BaseTest):
         ctx = m.Ctx()
         ctx.pending_outcomes = [{"alert_id": "a3", "alert_type": "buy", "ticker": "TST",
                                  "alert_date": "2026-12-01", "done": {}}]
-        ctx.outcomes_day = "2026-12-08"
+        ctx.outcomes_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")  # déjà fait aujourd'hui
         with mock.patch.object(m, "update_outcomes") as upd:
             m.maybe_update_outcomes(ctx)
         upd.assert_not_called()
