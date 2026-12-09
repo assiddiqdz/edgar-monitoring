@@ -17,3 +17,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-09T12:05:20Z,8k,SLXN,Silexion Therapeutics Corp,0002022416,Biopharma / Santé,,,,2026-12-09,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/2022416/000117891326005603/0001178913-26-005603-index.htm,v6,,,,,,,,,
 2026-12-09T12:10:27Z,8k,PLAB,PHOTRONICS INC,0000810136,Tech,,,,2026-12-09,,,,,,2.02,https://www.sec.gov/Archives/edgar/data/810136/000114036126047453/0001140361-26-047453-index.htm,v6,,,,,,,,,
 2026-12-09T12:10:29Z,8k,AUID,authID Inc.,0001534154,Tech,,,,2026-12-09,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1534154/000121390026127845/0001213900-26-127845-index.htm,v6,,,,,,,,,
+2026-12-09T12:40:21Z,8k,BBTX,"Bambusa Therapeutics, Inc.",0002044950,Biopharma / Santé,,,,2026-12-09,,,,,,2.02,https://www.sec.gov/Archives/edgar/data/2044950/000162828026078023/0001628280-26-078023-index.htm,v6,,,,,,,,,
