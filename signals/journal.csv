@@ -82,3 +82,5 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-10T21:10:30Z,8k,ALLR,"Allarity Therapeutics, Inc.",0001860657,Biopharma / Santé,,,,2026-12-10,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1860657/000121390026128398/0001213900-26-128398-index.htm,v6,,,,,,,,,
 2026-12-10T21:10:32Z,8k,LAKE,LAKELAND INDUSTRIES INC,0000798081,Biopharma / Santé,,,,2026-12-10,,,,,,2.02,https://www.sec.gov/Archives/edgar/data/798081/000119312526493181/0001193125-26-493181-index.htm,v6,,,,,,,,,
 2026-12-10T21:10:43Z,nt,HUCK,"Huckleberry.ai, Inc.",0001505952,Tech,,,,2026-12-10T16:05:31-05:00,,,,,,NT 10-Q,https://www.sec.gov/Archives/edgar/data/1505952/000162828026078393/0001628280-26-078393-index.htm,v6,,,,,,,,,
+2026-12-10T21:20:51Z,8k,LIMN,"Liminatus Pharma, Inc.",0001971387,Biopharma / Santé,,,,2026-12-10,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1971387/000110465926136250/0001104659-26-136250-index.htm,v6,,,,,,,,,
+2026-12-10T21:20:52Z,8k,MITK,MITEK SYSTEMS INC,0000807863,Tech,,,,2026-12-10,,,,,,2.02,https://www.sec.gov/Archives/edgar/data/807863/000080786326000048/0000807863-26-000048-index.htm,v6,,,,,,,,,
