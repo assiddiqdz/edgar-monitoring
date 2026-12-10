@@ -94,3 +94,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-10T21:55:39Z,8k,AUID,authID Inc.,0001534154,Tech,,,,2026-12-10,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1534154/000121390026128440/0001213900-26-128440-index.htm,v6,,,,,,,,,
 2026-12-10T22:10:30Z,8k,LAB,"TREELINE BIOSCIENCES, INC.",0001162194,Biopharma / Santé,,,,2026-12-10,,,,,,"1.01, 2.01, 4.01",https://www.sec.gov/Archives/edgar/data/1162194/000119312526493365/0001193125-26-493365-index.htm,v6,,,,,,,,,
 2026-12-10T22:10:31Z,8k,GOVX,"GeoVax Labs, Inc.",0000832489,Biopharma / Santé,,,,2026-12-10,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/832489/000118518526005942/0001185185-26-005942-index.htm,v6,,,,,,,,,
+2026-12-10T22:15:29Z,8k,CLDX,"Celldex Therapeutics, Inc.",0000744218,Biopharma / Santé,,,,2026-12-10,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/744218/000110465926136287/0001104659-26-136287-index.htm,v6,,,,,,,,,
