@@ -150,3 +150,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-11T21:55:19Z,8k,SMRT,"SmartRent, Inc.",0001837014,Tech,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1837014/000119312526494548/0001193125-26-494548-index.htm,v6,,,,,,,,,
 2026-12-11T21:55:20Z,8k,FTCI,"FTC Solar, Inc.",0001828161,Tech,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1828161/000119312526494555/0001193125-26-494555-index.htm,v6,,,,,,,,,
 2026-12-11T22:10:29Z,8k,DCOY,Decoy Therapeutics Inc.,0001615219,Biopharma / Santé,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1615219/000119312526494629/0001193125-26-494629-index.htm,v6,,,,,,,,,
+2026-12-11T22:15:37Z,8k,WHK,WhiteHawk Minerals Corp.,0001921603,Énergie,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1921603/000119312526494643/0001193125-26-494643-index.htm,v6,,,,,,,,,
