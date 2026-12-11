@@ -147,3 +147,5 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-11T21:40:24Z,8k,RMXI,"RMX INDUSTRIES, INC.",0001970743,Tech,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1970743/000121390026128950/0001213900-26-128950-index.htm,v6,,,,,,,,,
 2026-12-11T21:50:36Z,8k,CCLD,"CareCloud, Inc.",0001582982,Tech,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1582982/000149315226056440/0001493152-26-056440-index.htm,v6,,,,,,,,,
 2026-12-11T21:50:37Z,8k,GRML,Greenland Mines Ltd,0001907223,Biopharma / Santé,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1907223/000121390026128964/0001213900-26-128964-index.htm,v6,,,,,,,,,
+2026-12-11T21:55:19Z,8k,SMRT,"SmartRent, Inc.",0001837014,Tech,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1837014/000119312526494548/0001193125-26-494548-index.htm,v6,,,,,,,,,
+2026-12-11T21:55:20Z,8k,FTCI,"FTC Solar, Inc.",0001828161,Tech,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1828161/000119312526494555/0001193125-26-494555-index.htm,v6,,,,,,,,,
