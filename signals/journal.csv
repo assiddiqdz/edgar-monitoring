@@ -141,3 +141,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-11T21:11:18Z,8k,QXL,QUANTUM X LABS INC.,0000797542,Tech,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/797542/000149315226056394/0001493152-26-056394-index.htm,v6,,,,,,,,,
 2026-12-11T21:11:21Z,8k,MBX,"MBX Biosciences, Inc.",0001776111,Biopharma / Santé,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1776111/000119312526494446/0001193125-26-494446-index.htm,v6,,,,,,,,,
 2026-12-11T21:15:55Z,8k,SCLX,Scilex Holding Co,0001820190,Biopharma / Santé,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1820190/000119312526494455/0001193125-26-494455-index.htm,v6,,,,,,,,,
+2026-12-11T21:20:33Z,8k,MITI,"Mitesco, Inc.",0000802257,Tech,,,,2026-12-11,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/802257/000118518526005974/0001185185-26-005974-index.htm,v6,,,,,,,,,
