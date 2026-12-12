@@ -178,6 +178,7 @@ Optional settings (defaults shown). Only add the ones you want to change:
 | `DRY_RUN` | `false` | Set to `true` to print alerts to the logs instead of sending them. Nothing is recorded as sent |
 | `REPLAY_KEYS` | none | Comma-separated filing keys to reprocess in one run (see "Dead letter and replay") |
 | `ENABLED_FEEDS` | `4,8-K,144,NT 10-K,NT 10-Q` (code default) | Feeds to monitor. The production workflow uses `4,8-K,NT 10-K,NT 10-Q`: Form 144 is off because Form 4 sales report the same sales |
+| `NASDAQ_ONLY` | `false` | Set to `true` to alert only on companies listed on NASDAQ (see "NASDAQ filter") |
 
 ## Running it every 5 minutes
 
@@ -343,6 +344,54 @@ Daily prices come from Stooq (free, no key). An alert is followed for up to 150 
 Two cautions:
 - Results are only meaningful after dozens of alerts per signal level. Before that, they are anecdotes.
 - If the journal's header changes (new version), the old file is kept aside as `journal_ancien_<date>.csv`, so the two periods are never mixed.
+
+## Dilution and 5 % stakes (optional feeds)
+
+These feeds are **off by default**. To turn them on, add them to `ENABLED_FEEDS`, for example `4,8-K,NT 10-K,NT 10-Q,424B5,S-3,D,SCHEDULE 13D,SCHEDULE 13G`.
+
+| Feed | Alert | What it tells you |
+| --- | --- | --- |
+| `424B5` | 💧 Dilution possible | A prospectus supplement: an offering is in progress or announced |
+| `S-3` | 💧 Dilution possible | A shelf registration: funds can be raised in several steps, not necessarily already raised |
+| `D` | 💧 Dilution possible | A private placement (Regulation D) |
+| `SCHEDULE 13D` / `SC 13D` | 🧭 Stake ≥ 5 %, 13D | Holder with a possible intent to influence the company |
+| `SCHEDULE 13G` / `SC 13G` | 🧭 Stake ≥ 5 %, 13G | Passive holder declaring 5 % |
+
+Limits, to be known before enabling:
+- The offering amount, the holder's name and the percentage are **not read**: each alert links to the filing.
+- Amendments (`S-3/A`, `SCHEDULE 13D/A`) are not alerted: the feed only matches the exact form.
+- For 13D and 13G, only the entry naming the company as subject triggers an alert, so the holder is not named.
+- The 13D/13G feed names are the EDGAR type names as known at the time of writing; if a feed stays empty, check the name on the EDGAR browse page.
+- The same sector filter applies: a company outside the enabled sectors is ignored.
+
+## NASDAQ filter (optional)
+
+With `NASDAQ_ONLY: "true"`, an alert is sent only if the SEC's list of tickers and exchanges (`company_tickers_exchange.json`) names NASDAQ for that company. The list is cached in `.state/exchange_map.json` and refreshed every 7 days.
+
+- A company missing from the list is **excluded**, not assumed to be on NASDAQ.
+- If the SEC list cannot be downloaded and no copy exists, the filter is turned off for that run and a technical alert says so. If a copy exists but is old, it is used and the log says which date it is from.
+- The SEC does not guarantee this file is complete or current: a recent listing or delisting may be missing. Check the company on its exchange page when it matters.
+- With the filter off, behaviour is exactly as before.
+
+## Triage score v7 (experimental, out of 100)
+
+A second score, computed next to the v6 score, which is unchanged. It is shown in buy alerts as a line `Triage v7 (expérimental)`, and stored in the journal (`score7_*` columns). Use it to compare, not to decide yet.
+
+| Component | Max points | Source today |
+| --- | ---: | --- |
+| Material 8-K (items 2.02, 1.01, 2.01) within 30 days | 25 | 8-K feed |
+| Proximity of that 8-K (≤3 days: 10, ≤14: 5, ≤30: 2) | 10 | 8-K feed |
+| Open-market insider buyers (1: 7, 2 or more: 15) | 15 | Form 4 feed |
+| Dilution risk (dilution filing: 15, risk items: 10, capped at 15), subtracted | 15 | 424B5 / S-3 / D feeds, if enabled |
+| Relative volume (≥3: 15, ≥1.5: 7) | 15 | Stooq daily volume: last closed session against the 20 sessions before it. Today's session is never used (it is partial) |
+| Float below 30 million shares: 10 | 10 | not yet connected (needs a verified free source) |
+| Short interest (≥20 %: 10, ≥10 %: 5) | 10 | not yet connected (FINRA publications, to be verified) |
+
+Rules:
+- A missing piece of data is **not** scored as zero: its weight is removed from the total, and the alert says which data is missing.
+- The level `BREAKOUT WATCH` is possible **only** with volume, float and short interest present. Without them the level stops at `ALERT`.
+- The market thresholds are defaults, not validated. They must be calibrated with the backtest before any decision.
+- The score is a triage aid, not a probability of a price rise.
 
 ## Telegram limits
 
