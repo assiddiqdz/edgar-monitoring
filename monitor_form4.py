@@ -27,8 +27,18 @@ MAX_DEAD = 500
 BACKLOG_MAX_PAGES = 20
 EVENTS_FILE = Path(".state/events.json")  # achats et ventes suivis (antécédents)
 CONTEXT_DAYS = 30
+# Score de triage (expérimental, en parallèle de v6). Poids en points sur 100.
+TRIAGE_WEIGHTS = {"catalyst": 25, "proximity": 10, "insider": 15,
+                  "dilution_risk": 15, "volume": 15, "float": 10, "short": 10}
+TRIAGE_WINDOW_DAYS = 30
+MATERIAL_ITEMS = {"2.02", "1.01", "2.01"}  # résultats, contrat, acquisition / cession
+RISK_ITEMS = {"5.02", "4.02", "3.01", "4.01"}  # départ, retraitement, radiation, auditeur
+TRIAGE_LEVEL_POINTS = {"WATCH": 20, "ALERT": 40, "BREAKOUT WATCH": 60}
 EVENT_KEEP_DAYS = 365
 MAX_EVENTS = 5000
+EXCHANGE_FILE = Path(".state/exchange_map.json")  # bourse par CIK (liste publiée par la SEC)
+EXCHANGE_URL = "https://www.sec.gov/files/company_tickers_exchange.json"
+EXCHANGE_MAX_AGE_DAYS = 7
 PENDING_FILE = Path(".state/pending_outcomes.json")  # alertes dont le suivi n'est pas fini
 OUTCOMES_FILE = Path("signals/outcomes.csv")  # résultats à 5, 20 et 60 jours de bourse
 HORIZONS = (5, 20, 60)
@@ -56,6 +66,7 @@ JOURNAL_COLUMNS = [
     "signal", "signal_points", "reasons", "link", "score_version",
     "accession", "security_title", "holding", "nature", "total_pct",
     "total_before", "total_after", "alert_date", "sell_type",
+    "score7_total", "score7_level", "score7_available", "score7_missing",
 ]
 OUTCOME_COLUMNS = [
     "alert_id", "alert_type", "ticker", "alert_date", "horizon_days",
@@ -327,7 +338,8 @@ def append_journal(rows: list[dict]) -> None:
     append_csv(JOURNAL_FILE, JOURNAL_COLUMNS, rows)
 
 
-def add_event(ctx, kind, sig, cik, owner_norm, owner, date, ts, total_usd, shares) -> None:
+def add_event(ctx, kind, sig, cik, owner_norm, owner, date, ts, total_usd, shares,
+              extra: dict | None = None) -> None:
     """Mémorise un achat ou une vente (antécédents uniquement, pas de cluster)."""
     if any(e.get("sig") == sig for e in ctx.events):
         return
@@ -336,6 +348,8 @@ def add_event(ctx, kind, sig, cik, owner_norm, owner, date, ts, total_usd, share
         "owner": owner, "date": date, "ts": ts,
         "total_usd": round(total_usd or 0), "shares": round(shares or 0),
     })
+    if extra:
+        ctx.events[-1].update(extra)
 
 
 def insider_context(ctx, cik: str, owner_norm: str, ts, exclude_sig: str) -> list[str]:
@@ -423,20 +437,69 @@ def price_context(ctx, ticker: str) -> dict | None:
     return result
 
 
-def fetch_daily_bars(symbol: str) -> list[tuple[str, float]]:
-    """Clôtures quotidiennes (date, clôture), de la plus ancienne à la plus récente."""
+def fetch_daily_ohlcv(symbol: str) -> list[tuple[str, float, float | None]]:
+    """Séances (date, clôture, volume), de la plus ancienne à la plus récente. Volume None si absent."""
     sym = symbol.strip().lower().replace(".", "-") + ".us"
     resp = requests.get("https://stooq.com/q/d/l/", params={"s": sym, "i": "d"}, timeout=20)
     resp.raise_for_status()
-    bars = []
+    rows: list[tuple[str, float, float | None]] = []
     for line in resp.text.splitlines()[1:]:
         parts = line.split(",")
-        if len(parts) >= 5:
-            try:
-                bars.append((parts[0].strip(), float(parts[4])))
-            except ValueError:
-                continue  # ligne vide ou « N/D »
-    return sorted(bars)
+        if len(parts) < 5:
+            continue
+        try:
+            close = float(parts[4])
+        except ValueError:
+            continue  # ligne vide ou « N/D »
+        vol: float | None
+        try:
+            vol = float(parts[5]) if len(parts) >= 6 else None
+        except ValueError:
+            vol = None
+        rows.append((parts[0].strip(), close, vol))
+    return sorted(rows, key=lambda r: r[0])
+
+
+def fetch_daily_bars(symbol: str) -> list[tuple[str, float]]:
+    """Clôtures quotidiennes (date, clôture), de la plus ancienne à la plus récente."""
+    return [(d, c) for d, c, _v in fetch_daily_ohlcv(symbol)]
+
+
+RVOL_WINDOW = 20
+
+
+def relative_volume(rows: list, today: str) -> dict | None:
+    """Volume relatif de la dernière séance clôturée (date < aujourd'hui) par rapport aux
+    20 séances précédentes. None si l'historique est trop court, ancien ou invalide."""
+    done = [r for r in rows if r[0] < today and r[2] is not None and r[2] > 0]
+    if len(done) <= RVOL_WINDOW:
+        return None
+    last = done[-1]
+    age = (datetime.strptime(today, "%Y-%m-%d") - datetime.strptime(last[0], "%Y-%m-%d")).days
+    if age > 5:  # donnée trop ancienne pour servir de référence
+        return None
+    prior = [r[2] for r in done[-1 - RVOL_WINDOW:-1]]
+    avg = sum(prior) / len(prior)
+    if avg <= 0:
+        return None
+    return {"rvol": round(last[2] / avg, 2), "date": last[0]}
+
+
+def market_context(ctx: "Ctx", ticker: str) -> dict | None:
+    """Volume relatif (une fois par run et par ticker). Jamais bloquant."""
+    t = (ticker or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9.\-]{1,10}", t):
+        return None
+    if t in ctx.market_cache:
+        return ctx.market_cache[t]
+    result = None
+    try:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        result = relative_volume(fetch_daily_ohlcv(t), today)
+    except Exception as exc:
+        print(f"Volume indisponible pour {t}: {exc}")
+    ctx.market_cache[t] = result
+    return result
 
 
 def _index_on_or_before(bars: list, date: str) -> int | None:
@@ -1069,6 +1132,44 @@ def signal_line(level: str, dots: str, why: list[str]) -> str:
 # --------------------------------------------------------------------------
 # Contexte partagé entre les gestionnaires
 # --------------------------------------------------------------------------
+def parse_exchange_map(payload: dict) -> dict[str, str]:
+    """{CIK sur 10 chiffres: bourse} à partir de company_tickers_exchange.json."""
+    fields = [str(f).lower() for f in (payload.get("fields") or [])]
+    if "cik" not in fields or "exchange" not in fields:
+        return {}
+    ci, ei = fields.index("cik"), fields.index("exchange")
+    out: dict[str, str] = {}
+    for row in payload.get("data") or []:
+        try:
+            out[str(int(row[ci])).zfill(10)] = str(row[ei] or "").strip()
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def load_exchange_map(headers: dict[str, str]) -> tuple[dict[str, str], str]:
+    """Liste des bourses : copie locale si récente, sinon téléchargement. Jamais bloquant."""
+    cached = load_json_file(EXCHANGE_FILE, {})
+    cached = cached if isinstance(cached, dict) else {}
+    fetched = str(cached.get("fetched", ""))
+    today = datetime.now(timezone.utc).date()
+    if fetched and cached.get("map"):
+        age = (today - datetime.strptime(fetched, "%Y-%m-%d").date()).days
+        if age < EXCHANGE_MAX_AGE_DAYS:
+            return cached["map"], fetched
+    try:
+        mapping = parse_exchange_map(sec_get(EXCHANGE_URL, headers).json())
+        if mapping:
+            save_json_file(EXCHANGE_FILE, {"fetched": today.isoformat(), "map": mapping})
+            return mapping, today.isoformat()
+    except Exception as exc:
+        print(f"Liste des bourses SEC indisponible: {exc}")
+    if cached.get("map"):
+        print(f"Liste des bourses : copie du {fetched} utilisée (mise à jour impossible).")
+        return cached["map"], fetched
+    return {}, ""
+
+
 class Ctx:
     def __init__(self) -> None:
         self.bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -1103,6 +1204,11 @@ class Ctx:
         self.enabled_sectors = valid or list(DEFAULT_SECTORS)
 
         self.ignore_plan_sells = env_bool("IGNORE_10B5_1_SELLS")
+        self.nasdaq_only = env_bool("NASDAQ_ONLY")
+        self.feeds = {f.strip() for f in os.environ.get("ENABLED_FEEDS", "").split(",") if f.strip()} \
+            or set(ALL_FEEDS)
+        self.exchange_map: dict = {}
+        self.exchange_date = ""
         self.ignore_exercise_sells = env_bool("IGNORE_OPTION_EXERCISE_SELLS")
         self.cluster_days = env_float("CLUSTER_DAYS", 7)
         self.cluster_min = int(env_float("CLUSTER_MIN_INSIDERS", 2))
@@ -1123,6 +1229,7 @@ class Ctx:
         self.outcomes_day: str = ""
         self.price_cache: dict = {}
         self.news_cache: dict = {}
+        self.market_cache: dict = {}
         self.finnhub_key = os.environ.get("FINNHUB_API_KEY", "").strip()
 
     # -- envoi idempotent -------------------------------------------------
@@ -1180,10 +1287,16 @@ class Ctx:
         return min(self.min_buy_any, self.cluster_min_usd)
 
     # -- secteur / ticker ---------------------------------------------------
+    def is_nasdaq(self, cik: str) -> bool:
+        """Vrai seulement si la SEC indique NASDAQ. Inconnu = non (on ne devine pas)."""
+        return self.exchange_map.get(cik.zfill(10), "").upper() == "NASDAQ"
+
     def sector(self, cik: str) -> tuple[str | None, str, str, str]:
         """(clé du secteur ou None, libellé, code SIC, description SIC)."""
         sic, sic_desc = get_company_sic(cik, self.headers, self.sic_cache)
         key = sector_key(sic, self.enabled_sectors)
+        if key and self.nasdaq_only and not self.is_nasdaq(cik):
+            key = None
         label = SECTORS[key]["label"] if key else ""
         return key, label, sic, sic_desc
 
@@ -1523,6 +1636,90 @@ def send_cluster_alert(
     )
 
 
+def triage_score(f: dict) -> dict:
+    """Score de triage sur 100 points. Une donnée absente n'est jamais comptée comme zéro :
+    elle retire son poids du total disponible, et le niveau est plafonné sans données de marché."""
+    cat_days = f.get("catalyst_days")
+    buyers = f.get("insider_buyers", 0)
+    pts = {
+        "catalyst": TRIAGE_WEIGHTS["catalyst"] if cat_days is not None else 0,
+        "proximity": (10 if cat_days is not None and cat_days <= 3 else
+                      5 if cat_days is not None and cat_days <= 14 else
+                      2 if cat_days is not None and cat_days <= 30 else 0),
+        "insider": 15 if buyers >= 2 else 7 if buyers == 1 else 0,
+        # Seuils par défaut, non validés : à calibrer par le backtest
+        "volume": (15 if f.get("volume") is not None and f["volume"] >= 3 else
+                   7 if f.get("volume") is not None and f["volume"] >= 1.5 else 0),
+        "float": 10 if f.get("float") is not None and f["float"] < 30_000_000 else 0,
+        "short": (10 if f.get("short") is not None and f["short"] >= 0.20 else
+                  5 if f.get("short") is not None and f["short"] >= 0.10 else 0),
+    }
+    risk = min((15 if f.get("dilution_events") else 0) + (10 if f.get("risk_items") else 0),
+               TRIAGE_WEIGHTS["dilution_risk"])
+
+    known = {"catalyst", "proximity", "insider"}
+    missing: list[str] = []
+    if f.get("dilution_known"):
+        known.add("dilution_risk")
+    else:
+        missing.append("dilution (flux 424B5 / S-3 / D non activés)")
+    for key, label in (("volume", "volume relatif"), ("float", "flottant"), ("short", "intérêt vendeur")):
+        if f.get(key) is None:
+            missing.append(label)
+        else:
+            known.add(key)
+    available = sum(TRIAGE_WEIGHTS[k] for k in known)
+    market_missing = any(k not in known for k in ("volume", "float", "short"))
+
+    total = max(0, sum(pts.values()) - risk)
+    level = "aucun"
+    for name, threshold in TRIAGE_LEVEL_POINTS.items():
+        if total >= threshold and (name != "BREAKOUT WATCH" or not market_missing):
+            level = name
+
+    return {
+        "total": total,
+        "available": available,
+        "level": level,
+        "missing": missing,
+        "subscores": {
+            "fundamental": pts["catalyst"] + pts["proximity"],
+            "speculative": None if market_missing else pts["volume"] + pts["float"] + pts["short"],
+            "dilution_risk": risk if f.get("dilution_known") else None,
+            "catalyst_confidence": "élevée (8-K primaire)" if cat_days is not None else "non évaluée",
+        },
+    }
+
+
+def triage_for(ctx: "Ctx", cik: str, now_ts: float, insider_buyers: int,
+               rvol: float | None = None) -> dict:
+    """Assemble les faits du triage à partir des événements déjà suivis (30 jours)."""
+    window = TRIAGE_WINDOW_DAYS * 86400
+    recent = [e for e in ctx.events if e.get("cik") == cik and e.get("ts") is not None
+              and 0 <= now_ts - e["ts"] <= window]
+    material = [e for e in recent if e["kind"] == "8k" and MATERIAL_ITEMS & set(e.get("items", []))]
+    risky = [e for e in recent if e["kind"] == "8k" and RISK_ITEMS & set(e.get("items", []))]
+    dilution = [e for e in recent if e["kind"] == "dil"]
+    buyers = {e["owner_norm"] for e in recent if e["kind"] == "buy"}
+    cat_days = int((now_ts - max(e["ts"] for e in material)) / 86400) if material else None
+    return triage_score({
+        "catalyst_days": cat_days,
+        "insider_buyers": max(insider_buyers, len(buyers)),
+        "dilution_events": len(dilution),
+        "risk_items": len(risky),
+        "dilution_known": bool(ctx.feeds & {"424B5", "S-3", "D"}),
+        "volume": rvol, "float": None, "short": None,  # flottant et intérêt vendeur : pas encore branchés
+    })
+
+
+def triage_line(t: dict, market: dict | None = None) -> str:
+    dispo = f"{t['total']} pts sur {t['available']} disponibles"
+    manque = f" — manquant : {', '.join(t['missing'])}" if t["missing"] else ""
+    if market:
+        manque = f" (volume relatif {market['rvol']} au {market['date']})" + manque
+    return f"• <b>Triage v7 (expérimental) :</b> {dispo} — {t['level']}{manque}\n"
+
+
 def process_buy(
     ctx: Ctx, b: dict, issuer_cik: str, sector_label: str, sic: str, sic_desc: str,
     xml_url: str, filed: str, alertable: bool,
@@ -1588,6 +1785,9 @@ def process_buy(
     )
     price = price_context(ctx, b["ticker"]) if alertable else None
     news_lines = news_context(ctx, b["ticker"]) if alertable else []
+    market = market_context(ctx, b["ticker"]) if alertable else None
+    triage = triage_for(ctx, issuer_cik, ref_ts, len(distinct),
+                        rvol=market["rvol"] if market else None) if alertable else None
     if alertable and not ctx.was_sent(buy_id):
         if "total_pct" in b:  # parseur récent : total si connu, sinon par compte
             pos_pct, pos_label = b["total_pct"], "du total"
@@ -1625,6 +1825,7 @@ def process_buy(
                 "(à vérifier dans le Form 4)\n"
                 if looks_private_placement(b["price"], b["total_usd"]) else ""
             )
+            + (triage_line(triage, market) if triage else "")
             + context_block(context_lines, price)
             + signal_line(level, dots, why)
             + quick_links(b["ticker"])
@@ -1638,6 +1839,10 @@ def process_buy(
             buy_id,
             {
                 "alert_type": "buy",
+                "score7_total": triage["total"] if triage else "",
+                "score7_level": triage["level"] if triage else "",
+                "score7_available": triage["available"] if triage else "",
+                "score7_missing": "; ".join(triage["missing"]) if triage else "",
                 "accession": b.get("accession", ""),
                 "security_title": b.get("security_title", ""),
                 "holding": holding,
@@ -1853,7 +2058,7 @@ def handle_8k(ctx: Ctx, e: dict) -> None:
     }
 
     key = sector_key(sic, ctx.enabled_sectors)
-    if not key:
+    if not key or (ctx.nasdaq_only and not ctx.is_nasdaq(cik)):
         return
     sector_label = SECTORS[key]["label"]
 
@@ -1913,6 +2118,9 @@ def handle_8k(ctx: Ctx, e: dict) -> None:
             "link": e["filing_url"],
         },
     )
+    ts8 = tx_epoch(filing_date) or time.time()
+    add_event(ctx, "8k", alert_id, cik, "", "", filing_date, ts8, 0, 0,
+              extra={"items": items, "form": "8-K"})
 
 
 # --------------------------------------------------------------------------
@@ -2046,12 +2254,152 @@ def handle_nt(ctx: Ctx, e: dict) -> None:
 # --------------------------------------------------------------------------
 # Flux SEC
 # --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Dilution (424B5, S-3, Form D) et participations 5 % (13D / 13G)
+# Flux optionnels : à ajouter à ENABLED_FEEDS. Non inclus dans les flux par défaut.
+# ---------------------------------------------------------------------------
+DILUTION_MEANINGS = {
+    "424B5": (
+        "Supplément de prospectus : une émission d'actions ou de titres convertibles "
+        "est en cours ou annoncée. Le prix et le montant sont dans le document."
+    ),
+    "S-3": (
+        "Enregistrement (shelf) qui permet de lever des fonds en plusieurs fois. "
+        "Il ne signifie pas qu'une émission a déjà eu lieu."
+    ),
+    "D": (
+        "Déclaration d'une levée de fonds privée (Regulation D). Le montant offert et "
+        "l'usage des fonds sont dans le formulaire."
+    ),
+}
+PARTICIPATION_MEANINGS = {
+    "SCHEDULE 13D": (
+        "Participation d'au moins 5 % avec intention possible d'influencer la société "
+        "(activisme, prise de contrôle). Plus rare et plus significatif qu'un 13G."
+    ),
+    "SC 13D": (
+        "Participation d'au moins 5 % avec intention possible d'influencer la société "
+        "(activisme, prise de contrôle). Plus rare et plus significatif qu'un 13G."
+    ),
+    "SCHEDULE 13G": (
+        "Participation d'au moins 5 % déclarée en investisseur passif. "
+        "Information moins engageante qu'un 13D."
+    ),
+    "SC 13G": (
+        "Participation d'au moins 5 % déclarée en investisseur passif. "
+        "Information moins engageante qu'un 13D."
+    ),
+}
+
+
+def title_role(title: str) -> str:
+    """Rôle indiqué à la fin du titre : Subject (société visée), Filer, Reporting..."""
+    m = re.search(r"\((Subject|Filer|Reporting)\)\s*$", title or "")
+    return m.group(1) if m else ""
+
+
+def handle_dilution(ctx: Ctx, e: dict) -> None:
+    form, name, cik = parse_title(e["title"])
+    if not cik:
+        raise RetryLater(f"CIK absent du titre: {e['title']}")
+    acc_match = ACC_RE.search(f"{e.get('id', '')} {e['filing_url']}")
+    alert_id = f"dil|{acc_match.group(1) if acc_match else e['filing_url']}"
+    if ctx.was_sent(alert_id):
+        return
+    key, sector_label, sic, sic_desc = ctx.sector(cik)
+    if not key:
+        return
+    ticker = ctx.ticker(cik)
+    msg = (
+        f"<b>💧 Dilution possible ({html.escape(sector_label)})</b>\n"
+        f"• <b>Société :</b> {html.escape(name or 'Inconnu')}"
+        + (f" (<code>{html.escape(ticker)}</code>)" if ticker else "")
+        + "\n"
+        f"• <b>Secteur :</b> {sector_line(sector_label, sic, sic_desc)}\n"
+        f"• <b>Dépôt :</b> {html.escape(form)} — déposé le {html.escape(e.get('updated', '')[:10] or 'N/A')}\n"
+        f"• <i>Le montant n'est pas lu dans l'alerte : ouvre le document.</i>\n"
+        + quick_links(ticker)
+        + f"• <a href=\"{html.escape(e['filing_url'])}\">Voir le dépôt sur SEC EDGAR</a>"
+        + f"\n\n💡 <i>{html.escape(DILUTION_MEANINGS.get(form, ''))}</i>"
+        + checklist("bear")
+    )
+    ctx.notify(
+        msg,
+        alert_id,
+        {
+            "alert_type": "dilution",
+            "ticker": ticker,
+            "company": name,
+            "cik": cik,
+            "sector": sector_label,
+            "filed_at": e.get("updated", ""),
+            "reasons": form,
+            "link": e["filing_url"],
+        },
+    )
+    ts_dil = tx_epoch(e.get("updated", "")[:10]) or time.time()
+    add_event(ctx, "dil", alert_id, cik, "", "", e.get("updated", "")[:10], ts_dil, 0, 0,
+              extra={"form": form})
+
+
+def handle_participation(ctx: Ctx, e: dict) -> None:
+    """13D / 13G : seule l'entrée « Subject » (société visée) déclenche l'alerte."""
+    if title_role(e["title"]) != "Subject":
+        return
+    form, name, cik = parse_title(e["title"])
+    if not cik:
+        raise RetryLater(f"CIK absent du titre: {e['title']}")
+    acc_match = ACC_RE.search(f"{e.get('id', '')} {e['filing_url']}")
+    alert_id = f"pa|{acc_match.group(1) if acc_match else e['filing_url']}"
+    if ctx.was_sent(alert_id):
+        return
+    key, sector_label, sic, sic_desc = ctx.sector(cik)
+    if not key:
+        return
+    ticker = ctx.ticker(cik)
+    kind = "13D (intention active)" if "13D" in form else "13G (passif)"
+    msg = (
+        f"<b>🧭 Participation ≥ 5 % — {html.escape(kind)} ({html.escape(sector_label)})</b>\n"
+        f"• <b>Société :</b> {html.escape(name or 'Inconnu')}"
+        + (f" (<code>{html.escape(ticker)}</code>)" if ticker else "")
+        + "\n"
+        f"• <b>Secteur :</b> {sector_line(sector_label, sic, sic_desc)}\n"
+        f"• <b>Déposé le :</b> {html.escape(e.get('updated', '')[:10] or 'N/A')}\n"
+        f"• <i>Le déclarant et le pourcentage ne sont pas lus dans l'alerte : ouvre le document.</i>\n"
+        + quick_links(ticker)
+        + f"• <a href=\"{html.escape(e['filing_url'])}\">Voir le dépôt sur SEC EDGAR</a>"
+        + f"\n\n💡 <i>{html.escape(PARTICIPATION_MEANINGS.get(form, ''))}</i>"
+        + checklist("neutral")
+    )
+    ctx.notify(
+        msg,
+        alert_id,
+        {
+            "alert_type": "13d13g",
+            "ticker": ticker,
+            "company": name,
+            "cik": cik,
+            "sector": sector_label,
+            "filed_at": e.get("updated", ""),
+            "reasons": form,
+            "link": e["filing_url"],
+        },
+    )
+
+
 HANDLERS = {
     "4": handle_form4,
     "8-K": handle_8k,
     "144": handle_form144,
     "NT 10-K": handle_nt,
     "NT 10-Q": handle_nt,
+    "424B5": handle_dilution,
+    "S-3": handle_dilution,
+    "D": handle_dilution,
+    "SCHEDULE 13D": handle_participation,
+    "SCHEDULE 13G": handle_participation,
+    "SC 13D": handle_participation,
+    "SC 13G": handle_participation,
 }
 
 
@@ -2139,6 +2487,11 @@ def notify_technical(ctx: Ctx, text: str) -> None:
 
 def main() -> None:
     ctx = Ctx()
+    if ctx.nasdaq_only:
+        ctx.exchange_map, ctx.exchange_date = load_exchange_map(ctx.headers)
+        if not ctx.exchange_map:
+            notify_technical(ctx, "Filtre NASDAQ désactivé pour ce run : liste des bourses indisponible.")
+            ctx.nasdaq_only = False
 
     seen_list = load_json_file(STATE_FILE, [])
     seen_list = seen_list if isinstance(seen_list, list) else []
