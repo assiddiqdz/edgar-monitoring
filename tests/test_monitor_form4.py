@@ -4,6 +4,7 @@ Lancer depuis la racine du repo :
     python -m unittest discover -s tests -v
 """
 import csv
+import html
 import json
 import os
 import sys
@@ -26,7 +27,7 @@ ENV_KEYS = [
     "MIN_SELL_USD_BY_SECTOR", "IGNORE_10B5_1_SELLS", "CLUSTER_DAYS",
     "CLUSTER_MIN_INSIDERS", "CLUSTER_MIN_USD", "WATCH_8K_ITEMS", "ENABLED_FEEDS",
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "GROQ_API_KEY", "GEMINI_API_KEY",
-    "DRY_RUN", "REPLAY_KEYS", "ENABLED_FEEDS", "FINNHUB_API_KEY",
+    "DRY_RUN", "REPLAY_KEYS", "ENABLED_FEEDS", "FINNHUB_API_KEY", "NASDAQ_ONLY",
 ]
 
 
@@ -98,6 +99,7 @@ class BaseTest(unittest.TestCase):
                               side_effect=lambda t, c, msg: self.sent.append(msg)),
             mock.patch.object(m, "analyze_buy", return_value=None),
             mock.patch.object(m, "fetch_daily_bars", return_value=[]),
+            mock.patch.object(m, "fetch_daily_ohlcv", return_value=[]),
         ]
         for p in patches:
             p.start()
@@ -1549,6 +1551,244 @@ class KyntraRealOrderTests(BaseTest):
         self.assertIn("+13.5 % brut", txt)
         self.assertIn("+12.8 % net", txt)
         self.assertIn("détention indirecte à part : 40 actions", txt)
+
+
+class DilutionAndParticipationTests(BaseTest):
+    CIK = "0000012345"
+
+    def setUp(self):
+        super().setUp()
+        self.ctx = m.Ctx()
+        # secteur et ticker déjà connus : aucun appel réseau
+        self.ctx.sic_cache[self.CIK.zfill(10)] = {
+            "sic": "7372", "sicDescription": "Services-Prepackaged Software", "ticker": "ABC"}
+
+    def entry(self, title, acc="0001104659-26-000777", form_url=None):
+        return {"id": f"urn:tag:sec.gov,2008:accession-number={acc}", "title": title,
+                "filing_url": form_url or f"http://x/{acc}-index.htm", "updated": "2026-12-08T10:00:00-05:00",
+                "key": acc}
+
+    def test_shelf_registration_in_enabled_sector_alerts(self):
+        m.handle_dilution(self.ctx, self.entry(f"S-3 - Acme Inc ({self.CIK}) (Filer)"))
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("Dilution possible", self.sent[0])
+        self.assertIn("ABC", self.sent[0])
+        self.assertIn("ne signifie pas qu'une émission", html.unescape(self.sent[0]))
+
+    def test_dilution_outside_enabled_sectors_is_silent(self):
+        self.ctx.sic_cache[self.CIK.zfill(10)]["sic"] = "5812"  # restauration : hors secteurs
+        m.handle_dilution(self.ctx, self.entry(f"424B5 - Acme Inc ({self.CIK}) (Filer)"))
+        self.assertEqual(self.sent, [])
+
+    def test_same_filing_is_not_alerted_twice(self):
+        e = self.entry(f"424B5 - Acme Inc ({self.CIK}) (Filer)")
+        m.handle_dilution(self.ctx, e)
+        m.handle_dilution(self.ctx, e)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_only_subject_entry_of_13d_alerts(self):
+        filer = self.entry(f"SC 13D - Fund LP ({self.CIK}) (Filer)", acc="0001-26-000100")
+        subject = self.entry(f"SC 13D - Acme Inc ({self.CIK}) (Subject)", acc="0001-26-000100")
+        m.handle_participation(self.ctx, filer)
+        self.assertEqual(self.sent, [])
+        m.handle_participation(self.ctx, subject)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("13D (intention active)", self.sent[0])
+
+    def test_13g_is_described_as_passive(self):
+        e = self.entry(f"SCHEDULE 13G - Acme Inc ({self.CIK}) (Subject)", acc="0001-26-000200")
+        m.handle_participation(self.ctx, e)
+        self.assertIn("13G (passif)", self.sent[0])
+        self.assertIn("investisseur passif", self.sent[0])
+
+    def test_default_feeds_are_unchanged(self):
+        self.assertEqual(m.ALL_FEEDS, ["4", "8-K", "144", "NT 10-K", "NT 10-Q"])
+
+    def test_new_feeds_are_registered(self):
+        for f in ("424B5", "S-3", "D", "SCHEDULE 13D", "SCHEDULE 13G", "SC 13D", "SC 13G"):
+            self.assertIn(f, m.HANDLERS)
+
+    def test_listed_form_mismatch_is_skipped_by_the_feed_loop(self):
+        # un S-3/A présent dans le flux S-3 ne doit pas être traité comme un S-3
+        self.assertEqual(m.parse_title(f"S-3/A - Acme Inc ({self.CIK}) (Filer)")[0], "S-3/A")
+
+
+SAMPLE_EXCHANGE = {"fields": ["cik", "name", "ticker", "exchange"],
+                   "data": [[12345, "Acme Inc", "ACME", "Nasdaq"],
+                            [67890, "Big Co", "BIG", "NYSE"],
+                            [11111, "Other", "OTH", ""]]}
+
+
+class NasdaqFilterTests(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self._cwd = os.getcwd()
+        self._tmp = tempfile.TemporaryDirectory()
+        os.chdir(self._tmp.name)
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self):
+        os.chdir(self._cwd)
+        self._tmp.cleanup()
+
+    def test_parse_reads_cik_and_exchange(self):
+        mp = m.parse_exchange_map(SAMPLE_EXCHANGE)
+        self.assertEqual(mp["0000012345"], "Nasdaq")
+        self.assertEqual(mp["0000067890"], "NYSE")
+
+    def test_parse_rejects_unexpected_layout(self):
+        self.assertEqual(m.parse_exchange_map({"fields": ["x"], "data": []}), {})
+
+    def test_fresh_local_copy_avoids_download(self):
+        Path(".state").mkdir()
+        m.save_json_file(m.EXCHANGE_FILE, {"fetched": m.datetime.now(m.timezone.utc).strftime("%Y-%m-%d"),
+                                           "map": {"0000012345": "Nasdaq"}})
+        with mock.patch.object(m, "sec_get") as get:
+            mp, _ = m.load_exchange_map({})
+        get.assert_not_called()
+        self.assertEqual(mp["0000012345"], "Nasdaq")
+
+    def test_download_failure_falls_back_to_old_copy(self):
+        Path(".state").mkdir()
+        m.save_json_file(m.EXCHANGE_FILE, {"fetched": "2020-01-01", "map": {"0000012345": "Nasdaq"}})
+        with mock.patch.object(m, "sec_get", side_effect=RuntimeError("down")):
+            mp, date = m.load_exchange_map({})
+        self.assertEqual(mp["0000012345"], "Nasdaq")
+        self.assertEqual(date, "2020-01-01")
+
+    def test_no_copy_and_no_download_gives_empty_map(self):
+        with mock.patch.object(m, "sec_get", side_effect=RuntimeError("down")):
+            mp, _ = m.load_exchange_map({})
+        self.assertEqual(mp, {})
+
+    def test_filter_keeps_nasdaq_and_drops_others_and_unknown(self):
+        os.environ["NASDAQ_ONLY"] = "true"
+        ctx = m.Ctx()
+        ctx.exchange_map = m.parse_exchange_map(SAMPLE_EXCHANGE)
+        ctx.sic_cache = {"0000012345": {"sic": "7372", "sicDescription": "x", "ticker": "ACME"},
+                         "0000067890": {"sic": "7372", "sicDescription": "x", "ticker": "BIG"},
+                         "0000011111": {"sic": "7372", "sicDescription": "x", "ticker": "OTH"}}
+        self.assertEqual(ctx.sector("0000012345")[0], "tech")
+        self.assertIsNone(ctx.sector("0000067890")[0])
+        self.assertIsNone(ctx.sector("0000011111")[0])
+
+    def test_filter_off_by_default_changes_nothing(self):
+        os.environ.pop("NASDAQ_ONLY", None)
+        ctx = m.Ctx()
+        ctx.sic_cache = {"0000067890": {"sic": "7372", "sicDescription": "x", "ticker": "BIG"}}
+        self.assertEqual(ctx.sector("0000067890")[0], "tech")
+
+
+class TriageScoreTests(BaseTest):
+    BASE = dict(catalyst_days=1, insider_buyers=1, dilution_events=0, risk_items=0,
+                dilution_known=False)
+
+    def test_known_points_and_missing_data_are_separated(self):
+        t = m.triage_score(self.BASE)
+        self.assertEqual(t["total"], 42)        # 25 catalyseur + 10 proximité + 7 insider
+        self.assertEqual(t["available"], 50)    # les données absentes ne comptent pas comme zéro
+        self.assertEqual(t["level"], "ALERT")
+        self.assertTrue(any("volume" in x for x in t["missing"]))
+
+    def test_breakout_needs_full_market_data(self):
+        t = m.triage_score({**self.BASE, "volume": 4.0})          # float et intérêt vendeur absents
+        self.assertEqual(t["total"], 57)
+        self.assertEqual(t["level"], "ALERT")
+        full = m.triage_score({**self.BASE, "volume": 4.0, "float": 20e6, "short": 0.25})
+        self.assertEqual(full["total"], 77)
+        self.assertEqual(full["level"], "BREAKOUT WATCH")
+
+    def test_risk_items_reduce_the_score_and_never_go_below_zero(self):
+        t = m.triage_score({**self.BASE, "risk_items": 1})
+        self.assertEqual(t["total"], 32)
+        self.assertEqual(t["level"], "WATCH")
+        nothing = m.triage_score({"catalyst_days": None, "insider_buyers": 0, "dilution_events": 1,
+                                  "risk_items": 1, "dilution_known": True})
+        self.assertEqual(nothing["total"], 0)
+        self.assertEqual(nothing["level"], "aucun")
+
+    def test_dilution_risk_is_visible_when_flows_are_enabled(self):
+        t = m.triage_score({**self.BASE, "dilution_known": True, "dilution_events": 1})
+        self.assertEqual(t["subscores"]["dilution_risk"], 15)
+        self.assertEqual(t["total"], 27)   # 42 - 15
+        self.assertNotIn("dilution (flux 424B5 / S-3 / D non activés)", t["missing"])
+
+    def test_catalyst_confidence_and_fundamental_subscore(self):
+        t = m.triage_score(self.BASE)
+        self.assertEqual(t["subscores"]["catalyst_confidence"], "élevée (8-K primaire)")
+        self.assertEqual(t["subscores"]["fundamental"], 35)
+        self.assertIsNone(t["subscores"]["speculative"])
+
+    def test_triage_for_reads_recent_events_only(self):
+        ctx = m.Ctx()
+        now = time.time()
+        m.add_event(ctx, "8k", "8k|a", "0000012345", "", "", "2026-12-07", now - 86400, 0, 0,
+                    extra={"items": ["2.02"], "form": "8-K"})
+        m.add_event(ctx, "8k", "8k|old", "0000012345", "", "", "2026-10-01", now - 90 * 86400, 0, 0,
+                    extra={"items": ["2.02"], "form": "8-K"})
+        t = m.triage_for(ctx, "0000012345", now, 1)
+        self.assertEqual(t["subscores"]["fundamental"], 35)  # l'événement de 90 jours est ignoré
+
+    def test_buy_alert_shows_the_triage_line_and_journal_keeps_it(self):
+        ctx = m.Ctx()
+        b = make_buy(owner="Alice A")
+        m.process_buy(ctx, b, "0000111111", "Biopharma / Santé", "2834", "x", "http://x", "f", True)
+        self.assertIn("Triage v7 (expérimental)", self.sent[0])
+        row = ctx.journal_rows[0]
+        self.assertIn("score7_total", row)
+        self.assertIn("score7_level", row)
+        self.assertIn("score7_total", m.JOURNAL_COLUMNS)
+
+
+def volume_rows(days_back_volumes, last_volume):
+    """Séances jusqu'à hier : 20 séances à 100 actions, puis la dernière à last_volume."""
+    rows = []
+    n = len(days_back_volumes)
+    for i, v in enumerate(days_back_volumes):
+        rows.append((day(-(n - i)), 10.0, v))
+    rows.append((day(-1), 10.0, last_volume))
+    return rows
+
+
+class VolumeTests(BaseTest):
+    def test_rvol_is_last_closed_session_over_previous_twenty(self):
+        rows = volume_rows([100.0] * 25, 400.0)
+        out = m.relative_volume(rows, day(0))
+        self.assertEqual(out["rvol"], 4.0)
+        self.assertEqual(out["date"], day(-1))
+
+    def test_today_partial_session_is_ignored(self):
+        rows = volume_rows([100.0] * 25, 400.0) + [(day(0), 10.0, 9_999_999.0)]
+        self.assertEqual(m.relative_volume(rows, day(0))["rvol"], 4.0)
+
+    def test_short_history_gives_no_value(self):
+        self.assertIsNone(m.relative_volume(volume_rows([100.0] * 5, 400.0), day(0)))
+
+    def test_stale_history_gives_no_value(self):
+        rows = [(day(-(40 - i)), 10.0, 100.0) for i in range(30)]
+        self.assertIsNone(m.relative_volume(rows, day(0)))
+
+    def test_buy_alert_uses_real_volume_in_triage(self):
+        rows = volume_rows([100.0] * 25, 400.0)
+        ctx = m.Ctx()
+        with mock.patch.object(m, "fetch_daily_ohlcv", return_value=rows):
+            m.process_buy(ctx, make_buy(owner="Alice A"), "0000111111", "Biopharma / Santé",
+                          "2834", "x", "http://x", "f", True)
+        msg = self.sent[0]
+        self.assertIn("volume relatif 4.0", msg)
+        self.assertIn("pts sur 65 disponibles", msg)  # 50 + 15 du volume
+        self.assertNotIn("volume relatif", ctx.journal_rows[0].get("reasons", ""))
+
+
+class VolumeParsingTests(unittest.TestCase):
+    def test_volume_column_is_parsed(self):
+        csv_text = ("Date,Open,High,Low,Close,Volume\n"
+                    "2026-12-02,1,1,1,2.5,1500\n"
+                    "2026-12-01,1,1,1,2.0,N/D\n")
+        with mock.patch.object(m.requests, "get", return_value=mock.Mock(text=csv_text)):
+            rows = m.fetch_daily_ohlcv("tst")
+        self.assertEqual(rows, [("2026-12-01", 2.0, None), ("2026-12-02", 2.5, 1500.0)])
+
 
 
 if __name__ == "__main__":
