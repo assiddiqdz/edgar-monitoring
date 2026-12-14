@@ -1262,7 +1262,7 @@ class ScoringV6Tests(BaseTest):
         m.process_buy(ctx, b, "0000111111", "Biopharma / Santé", "2834", "x",
                       "http://x", "f", True)
         msg = self.sent[0]
-        self.assertIn("+13 % de cette détention", msg)
+        self.assertIn("+13.0 % de cette détention", msg)
         self.assertIn("Moyen", msg)
         self.assertIn("possible placement privé", msg)
 
@@ -1845,6 +1845,32 @@ class EcarxRegressionTests(BaseTest):
         m.process_buy(self.ctx, make_buy(owner="Alice A"), "0000111111", "Tech", "7372",
                       "x", "http://x", "f", True)
         self.assertNotIn("prix minimum", self.sent[0])
+
+
+class VivaniRegressionTests(BaseTest):
+    def test_tiny_percentages_are_not_shown_as_zero(self):
+        self.assertEqual(m.pct_text(0.04), "moins de 0,1 %")
+        self.assertEqual(m.pct_text(13.48), "+13.5 %")
+        self.assertEqual(m.pct_text(100.0), "+100 %")
+
+    def test_director_is_not_labelled_as_officer(self):
+        why = m.signal_level("Director, 10% Owner", 27158, None, None, 1)[2]
+        self.assertIn("administrateur", why)
+        self.assertNotIn("dirigeant", why)
+
+    def test_footnote_account_is_described_as_unread(self):
+        self.assertIn("non lue", m.holding_text("I", "See footnote"))
+
+    def test_net_change_different_from_purchase_is_flagged(self):
+        b = make_buy(owner="Williams Gregg")
+        b.update(shares=19125.0, price=1.42, total_usd=27158.0,
+                 total_pct=19125 / 48357685 * 100, total_net_pct=0.12,
+                 total_before=48357685.0, total_initial=48357685.0,
+                 total_after=48415703.0, total_known=True, holding="I", nature="See footnote",
+                 owned_after=None, position_warning="", total_reason="")
+        txt = m.position_text(b)
+        self.assertIn("moins de 0,1 % brut", txt)
+        self.assertIn("d'autres opérations", txt)
 
 
 if __name__ == "__main__":
