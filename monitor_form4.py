@@ -630,11 +630,22 @@ def looks_private_placement(price: float, total: float) -> bool:
 
 
 def holding_text(holding: str, nature: str) -> str:
+    if holding == "I" and (nature or "").lower().startswith("see"):
+        return "indirecte (compte décrit dans une note de bas de page, non lue)"
     if holding == "I":
         return f"indirecte ({nature})" if nature else "indirecte (compte non précisé)"
     if holding == "D":
         return "directe"
     return "inconnue"
+
+
+def pct_text(x: float) -> str:
+    """Pourcentage lisible : jamais « +0 % » pour une valeur réelle non nulle."""
+    if abs(x) < 0.1:
+        return "moins de 0,1 %"
+    if abs(x) >= 100:
+        return f"{x:+.0f} %"
+    return f"{x:+.1f} %"
 
 
 def position_text(b: dict) -> str:
@@ -645,10 +656,14 @@ def position_text(b: dict) -> str:
     if "total_pct" in b:
         label = "position directe" if b.get("holding") == "D" else "total"
         if b["total_pct"] is not None:
-            txt = f"{b['total_pct']:+.1f} % brut ({label} avant l'achat : {b['total_before']:,.0f} actions)"
+            txt = f"{pct_text(b['total_pct'])} brut ({label} avant l'achat : {b['total_before']:,.0f} actions)"
             if b.get("total_net_pct") is not None:
-                txt += (f" ; {b['total_net_pct']:+.1f} % net "
+                txt += (f" ; {pct_text(b['total_net_pct'])} net "
                         f"({b['total_initial']:,.0f} → {b['total_after']:,.0f} actions)")
+                net_change = b["total_after"] - b["total_initial"]
+                if abs(net_change - b["shares"]) > max(1.0, 0.001 * b["shares"]):
+                    txt += (" ; variation nette différente de l'achat : d'autres opérations "
+                            "figurent dans le formulaire (à vérifier)")
             if b.get("indirect_total"):
                 txt += f" ; détention indirecte à part : {b['indirect_total']:,.0f} actions"
             out.append(txt)
@@ -659,7 +674,7 @@ def position_text(b: dict) -> str:
     if after is not None:
         before = after - b["shares"]
         if before >= 1:
-            out.append(f"+{b['shares'] / before * 100:.0f} % de cette détention")
+            out.append(f"{pct_text(b['shares'] / before * 100)} de cette détention")
     return " ; ".join(out)
 
 
@@ -1079,7 +1094,7 @@ def signal_level(
         why.append("dirigeant clé")
     elif rp == 1:
         pts += 1
-        why.append("dirigeant")
+        why.append("dirigeant" if "OFFICER" in (role or "").upper() else "administrateur")
 
     if total_usd >= 1_000_000:
         pts += 3
