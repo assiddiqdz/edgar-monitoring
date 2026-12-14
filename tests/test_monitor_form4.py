@@ -1873,5 +1873,43 @@ class VivaniRegressionTests(BaseTest):
         self.assertIn("d'autres opérations", txt)
 
 
+class ProthenaRegressionTests(BaseTest):
+    def parse(self):
+        xml = doc_xml(tx_block("P", "A", day(0), 50000, 8.06, 1167000, "D"),
+                      holding_row(716000, "Trust"))
+        _, buys, _ = m.parse_form4_xml(xml, 1000, 1000)
+        return buys[0]
+
+    def test_indirect_holding_is_marked_unchanged_when_no_line_touches_it(self):
+        b = self.parse()
+        self.assertFalse(b["indirect_changed"])
+        self.assertIn("716,000 actions (inchangée)", m.position_text(b))
+
+    def test_facts_say_explicitly_that_indirect_is_unchanged(self):
+        facts = m.buy_facts(self.parse(), "Biopharma / Santé", [], None, [])
+        self.assertEqual(facts["detention_indirecte"], {"actions": 716000, "modifiee": False})
+
+    def test_claimed_indirect_rise_is_rejected(self):
+        facts = {"detention_indirecte": {"actions": 716000, "modifiee": False}, "variation": "+4.5 %"}
+        bad = {"poste": "a",
+               "taille": "La détention indirecte reste à 716 000 actions, également en hausse de +4,5 %.",
+               "lecture": "b"}
+        self.assertTrue(any("indirecte" in p for p in m.validate_analysis(bad, facts)))
+
+    def test_honest_wording_on_indirect_is_accepted(self):
+        facts = {"detention_indirecte": {"actions": 716000, "modifiee": False}}
+        ok = {"poste": "a", "taille": "La détention indirecte reste inchangée à 716 000 actions.",
+              "lecture": "b"}
+        self.assertEqual(m.validate_analysis(ok, facts), [])
+
+    def test_indirect_change_in_filing_is_reported_as_modified(self):
+        xml = doc_xml(tx_block("P", "A", day(0), 50000, 8.06, 1167000, "D")
+                      + tx_block("A", "A", day(0), 1000, 0, 717000, "I", "Trust"),
+                      holding_row(716000, "Trust"))
+        _, buys, _ = m.parse_form4_xml(xml, 1000, 1000)
+        self.assertTrue(buys[0]["indirect_changed"])
+        self.assertIn("modifiée dans ce formulaire", m.position_text(buys[0]))
+
+
 if __name__ == "__main__":
     unittest.main()
