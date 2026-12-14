@@ -361,7 +361,7 @@ def insider_context(ctx, cik: str, owner_norm: str, ts, exclude_sig: str) -> lis
     ]
     window = CONTEXT_DAYS * 86400
     recent = [e for e in others if abs(now_ts - e["ts"]) <= window]
-    buys = [e for e in recent if e["kind"] == "buy"]
+    buys = [e for e in recent if e["kind"] == "buy" and e["owner_norm"] != owner_norm]
     sells = [e for e in recent if e["kind"] == "sell"]
 
     lines: list[str] = []
@@ -392,7 +392,7 @@ def insider_context(ctx, cik: str, owner_norm: str, ts, exclude_sig: str) -> lis
         label = "achat" if last["kind"] == "buy" else "vente"
         lines.append(
             f"Dernière opération de cet initié sur cette société : {label} le "
-            f"{last['date']}, {days} jours avant."
+            f"{last['date']}, {days} {'jour' if days == 1 else 'jours'} avant."
         )
     else:
         lines.append(
@@ -653,7 +653,8 @@ def position_text(b: dict) -> str:
                 txt += f" ; détention indirecte à part : {b['indirect_total']:,.0f} actions"
             out.append(txt)
         else:
-            out.append("% du total non déterminable")
+            reason = f" ({b['total_reason']})" if b.get("total_reason") else ""
+            out.append("% du total non déterminable" + reason)
     after = b.get("owned_after")
     if after is not None:
         before = after - b["shares"]
@@ -1437,7 +1438,16 @@ def parse_form4_xml(
     titles_seen = {(el.findtext("value") or "").strip() for el in root.findall(".//securityTitle")}
     # Sans tableau des détentions, les lignes de transaction donnent toutes les détentions
     # d'une même classe (un Form 4 doit les déclarer toutes).
-    total_known = bool(buckets) and not joint and len(titles_seen) <= 1 and chain_ok
+    total_reason = ""
+    if not buckets:
+        total_reason = "aucune détention lue"
+    elif joint:
+        total_reason = "déclaration conjointe"
+    elif len(titles_seen) > 1:
+        total_reason = "plusieurs classes de titres"
+    elif not chain_ok:
+        total_reason = "lignes incohérentes"
+    total_known = total_reason == ""
     # Directe et indirecte ne sont jamais additionnées pour une même variation
     direct_after = sum(v for (hd, _n), v in buckets.items() if hd == "D") + extra_by_hold.get("D", 0.0)
     direct_initial = direct_after - net_by_hold.get("D", 0.0)
@@ -1529,6 +1539,7 @@ def parse_form4_xml(
             "exercised_price": ex_price,
             "total_known": total_known,
             "position_warning": "" if chain_ok else "incohérence entre les lignes du formulaire",
+            "total_reason": total_reason,
             "total_before": denom(holding, g["first_before"]),
             "total_after": (direct_after if holding == "D" else all_after) if total_known else None,
             "total_initial": (direct_initial if holding == "D" else all_before) if total_known else None,
@@ -1824,6 +1835,11 @@ def process_buy(
                 "• <b>Note :</b> prix entier et montant rond : possible placement privé "
                 "(à vérifier dans le Form 4)\n"
                 if looks_private_placement(b["price"], b["total_usd"]) else ""
+            )
+            + (
+                "• <b>Attention :</b> prix d'achat sous 1 $ : risque de non-conformité au "
+                "prix minimum de la cote Nasdaq, pouvant mener à une radiation. À vérifier.\n"
+                if b["price"] < 1 else ""
             )
             + (triage_line(triage, market) if triage else "")
             + context_block(context_lines, price)
