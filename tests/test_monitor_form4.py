@@ -1791,5 +1791,61 @@ class VolumeParsingTests(unittest.TestCase):
 
 
 
+class EcarxRegressionTests(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.ctx = m.Ctx()
+
+    def test_same_insider_is_not_counted_as_another_insider(self):
+        m.process_buy(self.ctx, make_buy(owner="Shen Ziyu", date=day(-1)), "0000111111",
+                      "Tech", "7372", "x", "http://x", "f", True)
+        self.sent.clear()
+        m.process_buy(self.ctx, make_buy(owner="Shen Ziyu", date=day(0)), "0000111111",
+                      "Tech", "7372", "x", "http://x", "f", True)
+        msg = self.sent[0]
+        self.assertNotIn("autre(s) initié(s)", msg)
+        self.assertIn("Aucun autre achat", msg)
+        self.assertIn("1 jour avant", msg)
+
+    def test_other_insider_is_still_counted(self):
+        m.process_buy(self.ctx, make_buy(owner="Alice A", date=day(-1)), "0000111111",
+                      "Tech", "7372", "x", "http://x", "f", True)
+        self.sent.clear()
+        m.process_buy(self.ctx, make_buy(owner="Bob B", date=day(0)), "0000111111",
+                      "Tech", "7372", "x", "http://x", "f", True)
+        self.assertIn("1 autre(s) initié(s)", self.sent[0])
+
+    def test_missing_total_says_why(self):
+        xml = doc_xml(tx_block("P", "A", day(0), 1000, 10, 5000, "D"),
+                      holding_row(10, "Trust"))  # tableau des détentions + titre unique : total connu
+        _, buys, _ = m.parse_form4_xml(xml, 1000, 1000)
+        self.assertTrue(buys[0]["total_known"])
+        joint = (
+            "<ownershipDocument><aff10b5One>0</aff10b5One><issuer><issuerCik>0000111111</issuerCik>"
+            "<issuerName>X</issuerName><issuerTradingSymbol>X</issuerTradingSymbol></issuer>"
+            "<reportingOwner><reportingOwnerId><rptOwnerName>A</rptOwnerName></reportingOwnerId>"
+            "<reportingOwnerRelationship><isOfficer>1</isOfficer></reportingOwnerRelationship></reportingOwner>"
+            "<reportingOwner><reportingOwnerId><rptOwnerName>B</rptOwnerName></reportingOwnerId>"
+            "<reportingOwnerRelationship><isTenPercentOwner>1</isTenPercentOwner></reportingOwnerRelationship></reportingOwner>"
+            "<nonDerivativeTable>" + tx_block("P", "A", day(0), 1000, 10, 5000, "D") + "</nonDerivativeTable>"
+            "</ownershipDocument>")
+        _, buys, _ = m.parse_form4_xml(joint, 1000, 1000)
+        self.assertFalse(buys[0]["total_known"])
+        self.assertIn("déclaration conjointe", m.position_text(buys[0]))
+
+    def test_sub_dollar_price_is_flagged(self):
+        b = make_buy(owner="Shen Ziyu")
+        b["price"] = 0.93
+        b["shares"] = 1000.0
+        b["total_usd"] = 930.0
+        m.process_buy(self.ctx, b, "0000111111", "Tech", "7372", "x", "http://x", "f", True)
+        self.assertIn("prix minimum de la cote Nasdaq", self.sent[0])
+
+    def test_normal_price_is_not_flagged(self):
+        m.process_buy(self.ctx, make_buy(owner="Alice A"), "0000111111", "Tech", "7372",
+                      "x", "http://x", "f", True)
+        self.assertNotIn("prix minimum", self.sent[0])
+
+
 if __name__ == "__main__":
     unittest.main()
