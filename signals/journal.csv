@@ -43,3 +43,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-15T11:10:26Z,8k,NVTS,Navitas Semiconductor Corp,0001821769,Tech,,,,2026-12-15,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1821769/000110465926137088/0001104659-26-137088-index.htm,v6,,,,,,,,,,,,,
 2026-12-15T11:10:27Z,8k,SUPA,"Superplanet, Inc.",0001621672,Tech,,,,2026-12-15,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1621672/000143774926039771/0001437749-26-039771-index.htm,v6,,,,,,,,,,,,,
 2026-12-15T11:10:28Z,8k,RYTM,"RHYTHM PHARMACEUTICALS, INC.",0001649904,Biopharma / Santé,,,,2026-12-15,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1649904/000110465926137100/0001104659-26-137100-index.htm,v6,,,,,,,,,,,,,
+2026-12-15T13:25:42Z,13d13g,OM,"Outset Medical, Inc.",0001484612,Biopharma / Santé,,,,2026-12-15T08:22:59-05:00,,,,,,SCHEDULE 13G,https://www.sec.gov/Archives/edgar/data/1484612/000216923126000001/0002169231-26-000001-index.htm,v6,,,,,,,,,,,,,
