@@ -140,3 +140,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-17T21:21:31Z,8k,MCHX,MARCHEX INC,0001224133,Tech,,,,2026-12-17,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1224133/000119312526501347/0001193125-26-501347-index.htm,v6,,,,,,,,,,,,,
 2026-12-17T21:21:32Z,8k,EXYN,"Exyn Technologies, Inc.",0001960355,Tech,,,,2026-12-17,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1960355/000168316826009615/0001683168-26-009615-index.htm,v6,,,,,,,,,,,,,
 2026-12-17T21:21:42Z,dilution,RAPP,"Rapport Therapeutics, Inc.",0002012593,Biopharma / Santé,,,,2026-12-17T16:15:44-05:00,,,,,,S-3,https://www.sec.gov/Archives/edgar/data/2012593/000119312526501355/0001193125-26-501355-index.htm,v6,,,,,,,,,,,,,
+2026-12-17T21:37:28Z,8k,MODD,"Modular Medical, Inc.",0001074871,Biopharma / Santé,,,,2026-12-17,,,,,,4.01,https://www.sec.gov/Archives/edgar/data/1074871/000121390026130533/0001213900-26-130533-index.htm,v6,,,,,,,,,,,,,
