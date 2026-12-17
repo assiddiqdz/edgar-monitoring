@@ -129,3 +129,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-17T13:10:26Z,8k,MKLY,McKinley Acquisition Corp,0002067592,Tech,,,,2026-12-17,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/2067592/000121390026130284/0001213900-26-130284-index.htm,v6,,,,,,,,,,,,,
 2026-12-17T13:20:26Z,8k,AVRX,"Avere Therapeutics, Inc.",0001661059,Biopharma / Santé,,,,2026-12-17,,,,,,"1.01, 2.01, 2.02",https://www.sec.gov/Archives/edgar/data/1661059/000119312526500385/0001193125-26-500385-index.htm,v6,,,,,,,,,,,,,
 2026-12-17T13:55:27Z,8k,AYTU,"AYTU BIOPHARMA, INC",0001385818,Biopharma / Santé,,,,2026-12-17,,,,,,2.01,https://www.sec.gov/Archives/edgar/data/1385818/000143774926040098/0001437749-26-040098-index.htm,v6,,,,,,,,,,,,,
+2026-12-17T14:00:44Z,8k,IA,INNOVATIVE SOLUTIONS & SUPPORT INC,0000836690,Tech,,,,2026-12-17,,,,,,2.02,https://www.sec.gov/Archives/edgar/data/836690/000110465926138117/0001104659-26-138117-index.htm,v6,,,,,,,,,,,,,
