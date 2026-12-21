@@ -226,3 +226,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-21T14:00:29Z,8k,MXCT,"MAXCYTE, INC.",0001287098,Biopharma / Santé,,,,2026-12-21,,,,,,"1.01, 2.01",https://www.sec.gov/Archives/edgar/data/1287098/000110465926139429/0001104659-26-139429-index.htm,v6,,,,,,,,,,,,,
 2026-12-21T14:05:27Z,8k,JAGX,"Jaguar Health, Inc.",0001585608,Biopharma / Santé,,,,2026-12-21,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1585608/000119312526504459/0001193125-26-504459-index.htm,v6,,,,,,,,,,,,,
 2026-12-21T14:05:28Z,8k,SINT,"Sintx Technologies, Inc.",0001269026,Biopharma / Santé,,,,2026-12-21,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1269026/000149315226057586/0001493152-26-057586-index.htm,v6,,,,,,,,,,,,,
+2026-12-21T14:10:27Z,8k,AMGN,AMGEN INC,0000318154,Biopharma / Santé,,,,2026-12-21,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/318154/000119312526504465/0001193125-26-504465-index.htm,v6,,,,,,,,,,,,,
