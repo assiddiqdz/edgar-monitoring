@@ -218,3 +218,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-21T11:05:26Z,8k,ELAB,PMGC Holdings Inc.,0001840563,Biopharma / Santé,,,,2026-12-21,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1840563/000121390026131051/0001213900-26-131051-index.htm,v6,,,,,,,,,,,,,
 2026-12-21T11:05:31Z,dilution,RZLV,REZOLVE AI PLC,0001920294,Tech,,,,2026-12-18T17:38:22-05:00,,,,,,424B5,https://www.sec.gov/Archives/edgar/data/1920294/000119312526503476/0001193125-26-503476-index.htm,v6,,,,,,,,,,,,,
 2026-12-21T11:20:25Z,8k,ELDN,"Eledon Pharmaceuticals, Inc.",0001404281,Biopharma / Santé,,,,2026-12-21,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1404281/000119312526503799/0001193125-26-503799-index.htm,v6,,,,,,,,,,,,,
+2026-12-21T11:25:25Z,8k,ANNA,"AleAnna, Inc.",0001845123,Énergie,,,,2026-12-21,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1845123/000184512326000009/0001845123-26-000009-index.htm,v6,,,,,,,,,,,,,
