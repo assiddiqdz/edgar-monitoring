@@ -219,3 +219,5 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-21T11:05:31Z,dilution,RZLV,REZOLVE AI PLC,0001920294,Tech,,,,2026-12-18T17:38:22-05:00,,,,,,424B5,https://www.sec.gov/Archives/edgar/data/1920294/000119312526503476/0001193125-26-503476-index.htm,v6,,,,,,,,,,,,,
 2026-12-21T11:20:25Z,8k,ELDN,"Eledon Pharmaceuticals, Inc.",0001404281,Biopharma / Santé,,,,2026-12-21,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1404281/000119312526503799/0001193125-26-503799-index.htm,v6,,,,,,,,,,,,,
 2026-12-21T11:25:25Z,8k,ANNA,"AleAnna, Inc.",0001845123,Énergie,,,,2026-12-21,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1845123/000184512326000009/0001845123-26-000009-index.htm,v6,,,,,,,,,,,,,
+2026-12-21T12:05:34Z,8k,RNAZ,"Transcode Therapeutics, Inc.",0001829635,Biopharma / Santé,,,,2026-12-21,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1829635/000110465926139365/0001104659-26-139365-index.htm,v6,,,,,,,,,,,,,
+2026-12-21T12:05:34Z,8k,CLYM,"Climb Bio, Inc.",0001768446,Biopharma / Santé,,,,2026-12-21,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1768446/000119312526503979/0001193125-26-503979-index.htm,v6,,,,,,,,,,,,,
