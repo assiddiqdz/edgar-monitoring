@@ -255,3 +255,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-22T11:35:28Z,8k,PHUN,"Phunware, Inc.",0001665300,Tech,,,,2026-12-22,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1665300/000119312526506097/0001193125-26-506097-index.htm,v6,,,,,,,,,,,,,
 2026-12-22T12:05:24Z,8k,SRRK,Scholar Rock Holding Corp,0001727196,Biopharma / Santé,,,,2026-12-22,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1727196/000119312526506112/0001193125-26-506112-index.htm,v6,,,,,,,,,,,,,
 2026-12-22T12:05:25Z,8k,GLSI,"Greenwich LifeSciences, Inc.",0001799788,Biopharma / Santé,,,,2026-12-22,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1799788/000149315226057775/0001493152-26-057775-index.htm,v6,,,,,,,,,,,,,
+2026-12-22T13:05:40Z,dilution,HCWB,HCW Biologics Inc.,0001828673,Biopharma / Santé,,,,2026-12-22T08:01:08-05:00,,,,,,S-3,https://www.sec.gov/Archives/edgar/data/1828673/000149315226057782/0001493152-26-057782-index.htm,v6,,,,,,,,,,,,,
