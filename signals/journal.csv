@@ -340,3 +340,5 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-23T22:06:10Z,dilution,VERI,"Veritone, Inc.",0001615165,Tech,,,,2026-12-23T17:02:00-05:00,,,,,,S-3,https://www.sec.gov/Archives/edgar/data/1615165/000119312526508765/0001193125-26-508765-index.htm,v6,,,,,,,,,,,,,
 2026-12-23T22:20:46Z,8k,ISPC,iSpecimen Inc.,0001558569,Biopharma / Santé,,,,2026-12-23,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1558569/000121390026132611/0001213900-26-132611-index.htm,v6,,,,,,,,,,,,,
 2026-12-23T22:20:47Z,8k,CTXR,"Citius Pharmaceuticals, Inc.",0001506251,Biopharma / Santé,,,,2026-12-23,,,,,,2.02,https://www.sec.gov/Archives/edgar/data/1506251/000121390026132618/0001213900-26-132618-index.htm,v6,,,,,,,,,,,,,
+2026-12-23T22:25:32Z,8k,CTOR,"CITIUS ONCOLOGY, INC.",0001851484,Biopharma / Santé,,,,2026-12-23,,,,,,2.02,https://www.sec.gov/Archives/edgar/data/1851484/000121390026132617/0001213900-26-132617-index.htm,v6,,,,,,,,,,,,,
+2026-12-23T22:25:33Z,8k,CMRC,"Commerce.com, Inc.",0001626450,Tech,,,,2026-12-23,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1626450/000119312526508832/0001193125-26-508832-index.htm,v6,,,,,,,,,,,,,
