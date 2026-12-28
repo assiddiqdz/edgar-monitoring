@@ -380,3 +380,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-28T21:05:30Z,8k,CYAB,"CYABRA, INC.",0002032341,Tech,,,,2026-12-28,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/2032341/000121390026133079/0001213900-26-133079-index.htm,v6,,,,,,,,,,,,,
 2026-12-28T21:05:43Z,13d13g,BOLD,"Serapha Bio, Inc.",0001782303,Biopharma / Santé,,,,2026-12-28T16:01:16-05:00,,,,,,SCHEDULE 13G,https://www.sec.gov/Archives/edgar/data/1782303/000121390026133081/0001213900-26-133081-index.htm,v6,,,,,,,,,,,,,
 2026-12-28T21:05:44Z,13d13g,MXCT,"MAXCYTE, INC.",0001287098,Biopharma / Santé,,,,2026-12-28T16:05:03-05:00,,,,,,SCHEDULE 13G,https://www.sec.gov/Archives/edgar/data/1287098/000119312526510701/0001193125-26-510701-index.htm,v6,,,,,,,,,,,,,
+2026-12-28T21:15:32Z,8k,GNLX,GENELUX Corp,0001231457,Biopharma / Santé,,,,2026-12-28,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1231457/000149315226058414/0001493152-26-058414-index.htm,v6,,,,,,,,,,,,,
