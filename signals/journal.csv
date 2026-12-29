@@ -408,3 +408,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-29T21:10:59Z,8k,BLIN,"Bridgeline Digital, Inc.",0001378590,Tech,,,,2026-12-29,,,,,,2.02,https://www.sec.gov/Archives/edgar/data/1378590/000143774926040825/0001437749-26-040825-index.htm,v6,,,,,,,,,,,,,
 2026-12-29T21:11:02Z,8k,CYCU,"Cycurion, Inc.",0001868419,Tech,,,,2026-12-29,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1868419/000149315226058595/0001493152-26-058595-index.htm,v6,,,,,,,,,,,,,
 2026-12-29T21:11:03Z,8k,PODD,INSULET CORP,0001145197,Biopharma / Santé,,,,2026-12-29,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1145197/000114519726000231/0001145197-26-000231-index.htm,v6,,,,,,,,,,,,,
+2026-12-29T21:30:29Z,8k,HOWL,"Werewolf Therapeutics, Inc.",0001785530,Biopharma / Santé,,,,2026-12-29,,,,,,"1.01, 2.01, 2.02",https://www.sec.gov/Archives/edgar/data/1785530/000119312526513492/0001193125-26-513492-index.htm,v6,,,,,,,,,,,,,
