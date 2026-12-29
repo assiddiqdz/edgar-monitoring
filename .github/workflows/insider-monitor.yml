@@ -49,7 +49,7 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           ENABLED_SECTORS: "tech,biopharma,energy" # banks
           ENABLED_FEEDS: "4,8-K,NT 10-K,NT 10-Q,424B5,S-3,D,SCHEDULE 13D,SCHEDULE 13G"
-          NASDAQ_ONLY: "true"
+          NASDAQ_ONLY: "false"
           MIN_BUY_USD: "10000"
           MIN_SELL_USD: "500000"
           MIN_BUY_USD_BY_SECTOR: "banks=30000,energy=15000"
