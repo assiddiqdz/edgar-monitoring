@@ -426,3 +426,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-30T11:06:05Z,dilution,MNDR,Mobile-health Network Solutions,0001976695,Tech,,,,2026-12-29T19:25:10-05:00,,,,,,424B5,https://www.sec.gov/Archives/edgar/data/1976695/000149315226058634/0001493152-26-058634-index.htm,v6,,,,,,,,,,,,,
 2026-12-30T12:05:27Z,8k,BNAI,Brand Engagement Network Inc.,0001838163,Tech,,,,2026-12-30,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1838163/000149315226058700/0001493152-26-058700-index.htm,v6,,,,,,,,,,,,,
 2026-12-30T12:35:26Z,8k,SHAZ,SharonAI Holdings Inc.,0002068385,Tech,,,,2026-12-30,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/2068385/000149315226058703/0001493152-26-058703-index.htm,v6,,,,,,,,,,,,,
+2026-12-30T13:15:40Z,13d13g,PAVM,PAVmed Inc.,0001624326,Biopharma / Santé,,,,2026-12-30T08:12:47-05:00,,,,,,SCHEDULE 13G,https://www.sec.gov/Archives/edgar/data/1624326/000109489126000350/0001094891-26-000350-index.htm,v6,,,,,,,,,,,,,
