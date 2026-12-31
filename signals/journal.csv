@@ -482,3 +482,4 @@ detected_at,alert_type,ticker,company,cik,sector,owner,role,tx_date,filed_at,amo
 2026-12-31T21:06:02Z,dilution,IGC,"IGC Pharma, Inc.",0001326205,Biopharma / Santé,,,,2026-12-31T16:01:43-05:00,,,,,,S-3,https://www.sec.gov/Archives/edgar/data/1326205/000118518526006336/0001185185-26-006336-index.htm,v6,,,,,,,,,,,,,
 2026-12-31T21:10:45Z,8k,,Pacific Coast Oil Trust,0001538822,Énergie,,,,2026-12-31,,,,,,2.02,https://www.sec.gov/Archives/edgar/data/1538822/000110465926141969/0001104659-26-141969-index.htm,v6,,,,,,,,,,,,,
 2026-12-31T21:10:58Z,dilution,QXL,QUANTUM X LABS INC.,0000797542,Tech,,,,2026-12-31T16:06:07-05:00,,,,,,S-3,https://www.sec.gov/Archives/edgar/data/797542/000149315226059054/0001493152-26-059054-index.htm,v6,,,,,,,,,,,,,
+2026-12-31T21:15:26Z,8k,FTCI,"FTC Solar, Inc.",0001828161,Tech,,,,2026-12-31,,,,,,1.01,https://www.sec.gov/Archives/edgar/data/1828161/000119312526516363/0001193125-26-516363-index.htm,v6,,,,,,,,,,,,,
