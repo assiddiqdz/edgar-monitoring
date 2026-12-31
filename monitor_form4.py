@@ -1853,7 +1853,7 @@ def process_buy(
             f", {b['lines']} lignes regroupées" if b.get("lines", 1) > 1 else ""
         )
         msg = (
-            f"<b>Insider Buy ({html.escape(sector_label)})</b>\n"
+            f"<b>🚨🚨 Insider Buy ({html.escape(sector_label)})</b>\n"
             f"• <b>Société :</b> {html.escape(b['company'])} "
             f"(<code>{html.escape(b['ticker'])}</code>)\n"
             f"• <b>Secteur :</b> {sector_line(sector_label, sic, sic_desc)}\n"
